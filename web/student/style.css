@@ -129,6 +129,7 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--mark); ou
 .answer[data-mode="number"] .answer-box { height: 3.2rem; font-size: 2rem; min-width: 4.5rem; }
 .answer-box.is-focus { border-color: var(--mark); background: var(--mark-soft); }
 .answer-hint { text-align: center; font-size: 0.8125rem; color: var(--muted); }
+.skip-link { align-self: flex-start; background: none; border: 0; padding: 4px 0; color: var(--accent); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .answer-full { text-align: center; font-size: 0.875rem; font-weight: 600; color: var(--bad); }
 
 .keypad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }

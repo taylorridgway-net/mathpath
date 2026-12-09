@@ -199,6 +199,8 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
     main.append(h('p', 'eyebrow', sec.mode === 'skill' ? 'All the steps' : 'One step'));
     main.append(h('h1', 'title', sec.title));
     main.append(h('p', 'lede', sec.objective));
+    // Up top too, so a student who knows this doesn't have to scroll past the lesson to skip it.
+    main.append(btn('skip-link', 'Know this already? Skip to the practice →', startPracticeStage));
     // The one thing to remember, big, before anything else.
     if (sec.key) {
       const key = renderLessonText(sec.key, { className: 'key-idea', autoFractions: false });
@@ -239,7 +241,9 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
     }
 
     const actions = h('div', 'actions');
-    actions.append(btn('button button-primary', 'See an example', showExample));
+    // A student who already knows this can go straight to the problems (owner, 2026-12-09).
+    // Practice still starts with the problems that have help, so nothing is lost.
+    actions.append(btn('button button-primary', 'See an example', showExample), btn('button', 'Skip to the practice', startPracticeStage));
     main.append(actions);
     swap(app, screen);
   }
@@ -257,8 +261,10 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
     const actions = h('div', 'actions');
     const go = btn('button button-primary', 'Try some with help', startPracticeStage);
     go.hidden = true;
-    cols.side.append(solutionSteps(problem, { stepByStep: true, onDone: () => { go.hidden = false; } }));
-    actions.append(btn('button', 'Back to the explanation', showLearn), go);
+    // Skipping the rest of the example is there until "Try some with help" appears at the end.
+    const skip = btn('button', 'Skip to the practice', startPracticeStage);
+    cols.side.append(solutionSteps(problem, { stepByStep: true, onDone: () => { go.hidden = false; skip.hidden = true; } }));
+    actions.append(btn('button', 'Back to the explanation', showLearn), skip, go);
     cols.side.append(actions);
     screen.append(cols.el);
     swap(app, screen);
