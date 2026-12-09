@@ -16,6 +16,7 @@
 
 import { generators, generateProblem } from '../../engine/generators/index.js';
 import { startPractice } from '../../engine/practice/practice.js';
+import { firstTryCounts, firstTryText } from '../../engine/teacher/section-summary.js';
 import { startScaffold, STEP_HINTS } from '../../engine/practice/scaffold.js';
 import { solve } from '../../engine/solutions/index.js';
 import { toText } from '../../engine/problem/text.js';
@@ -577,17 +578,21 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
     }
 
     const screen = frame('Done');
-    const firstTry = result.problems.filter((p) => p.outcome === 'right-first').length;
+    // Right on the first try, with answers simplified on the retry counted apart (firstTryCounts).
+    const { firstTry, simplified } = firstTryCounts(result.problems);
+    const tally = firstTryText(result.problems, { of: result.problemCount });
     if (memory) {
       screen.append(h('p', 'eyebrow', sec.title), h('h1', 'title', held ? 'It stuck' : 'This one is slipping'));
       screen.append(h('p', 'lede', held
-        ? `${firstTry} of ${result.problemCount} right. You still know how to do this, weeks later. That’s what counts.`
-        : `${firstTry} of ${result.problemCount} right. That’s normal after a while. A short refresher is now on your path: whole problems until it’s back.`));
+        ? `${tally}. You still know how to do this, weeks later. That’s what counts.`
+        : `${tally}. That’s normal after a while. A short refresher is now on your path: whole problems until it’s back.`));
     } else if (practicing) {
       // Compared with the paper test the teacher gives (5 of 6), so students know where they stand.
       const { minScore, outOf } = rules.verification;
+      // On paper an unsimplified answer isn't finished, so only clean first tries count here.
       const ready = firstTry >= minScore;
       screen.append(h('p', 'eyebrow', sec.title), h('h1', 'title', `${firstTry} of ${result.problemCount} right on the first try`));
+      if (simplified) screen.append(h('p', 'lede', `Plus ${simplified} right after simplifying. On paper, simplify before you hand it in.`));
       screen.append(h('p', 'lede', ready
         ? `On paper, your teacher looks for ${minScore} of ${outOf}. You’re there: you could ask for your check.`
         : `On paper, your teacher looks for ${minScore} of ${outOf}. Practice again, or look back at the lesson for the problems that tripped you up.`));
@@ -611,7 +616,7 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
       screen.append(h('p', 'eyebrow', sec.title), h('h1', 'title', 'Let’s stop here for now'));
       screen.append(h('p', 'lede', 'That was a lot of problems. Your teacher will see which ones were tricky. You can come back to this section later.'));
     }
-    if (!practicing) screen.append(h('p', 'fine', `${result.problemCount} problems · ${firstTry} right on the first try`));
+    if (!practicing) screen.append(h('p', 'fine', `${result.problemCount} problems · ${firstTryText(result.problems)}`));
     const actions = h('div', 'actions');
     if (memory) {
       actions.append(btn('button button-primary', `Back to ${backLabel.toLowerCase()}`, onExit));

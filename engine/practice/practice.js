@@ -15,6 +15,8 @@
 // ONE PROBLEM (owner-approved feedback rules)
 //   right                              -> done ("right-first")
 //   right but not simplified           -> hint "simplify", one more try; right then = "right-first"
+//                                         (for mastery, as the rule says) with simplifiedOnRetry: true,
+//                                         so summaries can count it apart from a clean first try
 //   wrong, known misconception         -> that misconception's message, one more try
 //   wrong, no known pattern            -> a hint for this kind of problem, one more try
 //   right on the second try            -> "right-second"
@@ -157,6 +159,7 @@ export function startPractice({ generators, plan, rules, seed }) {
     if (right) {
       const simplifiedOnRetry = attempt === 2 && entry.attempts[0].status === 'not-simplified';
       const outcome = attempt === 1 || simplifiedOnRetry ? 'right-first' : 'right-second';
+      if (simplifiedOnRetry) entry.simplifiedOnRetry = true;
       finishProblem(outcome);
       return { status: result.status, outcome, retry: false };
     }
@@ -181,6 +184,7 @@ export function startPractice({ generators, plan, rules, seed }) {
       difficulty: p.difficulty,
       attempts: p.attempts.map((a) => ({ answer: a.answer, status: a.status, misconception: a.misconception })),
       outcome: p.outcome,
+      ...(p.simplifiedOnRetry ? { simplifiedOnRetry: true } : {}),
     }));
     return {
       generator: generatorId,

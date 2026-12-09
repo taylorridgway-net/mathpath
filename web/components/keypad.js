@@ -5,10 +5,10 @@
 // Three kinds of answer:
 //   standard   a whole number, fraction or mixed number (fraction keys only if allowed)
 //   remainder  9 R 2: the "R" key (or "r") moves to the remainder box
-//   list       factors (1, 2, 3, ...) or primes (2 × 2 × 3): "Next" (or "," / space)
+//   list       factors (1, 2, 3, ...) or primes (2 × 2 × 3): "Next number" (or "," / space)
 //              adds the number and starts the next one
 
-import { createAnswerState, applyKey, toRawAnswer, describeAnswer, fieldsFor, canSubmit } from './answer-editor.js';
+import { createAnswerState, applyKey, toRawAnswer, describeAnswer, fieldsFor, canSubmit, maxLength } from './answer-editor.js';
 import { readAnswer } from '../../engine/grading/check-answer.js';
 import { createChoicePad } from './choice-pad.js';
 import { createNumberLinePad } from './number-line.js';
@@ -30,7 +30,7 @@ const LABELS = {
   fraction: { text: 'a/b', aria: 'Fraction' },
   mixed: { text: '1 a/b', aria: 'Mixed number' },
   remainder: { text: 'R', aria: 'Remainder' },
-  next: { text: 'Next', aria: 'Add another number' },
+  next: { text: 'Next number', aria: 'Next number' }, // list answers: the same words as the hint
   negate: { text: '(−)', aria: 'Negative' },
   point: { text: '.', aria: 'Decimal point' },
 };
@@ -107,6 +107,10 @@ export function createKeypad({
   display.append(ineqX, ineqSign, before, sign, entries, boxes.whole, stack, rLabel, boxes.rem, coefSign, boxes.coef, xLabel, plusMinus, boxes.cst, after);
   const live = div('visually-hidden');
   live.setAttribute('aria-live', 'polite');
+  // Shown when a key is refused because the box is full (never ignored silently).
+  const full = div('answer-full');
+  full.setAttribute('role', 'status');
+  full.hidden = true;
 
   // ---- keys ----
   const pad = div('keypad');
@@ -129,7 +133,7 @@ export function createKeypad({
     remainder: 'Type the answer, tap R, then type the remainder.',
     inequality: 'Pick the sign, then type the number. a/b for a fraction; (−) for a negative.',
     decimal: allowNegative ? 'Type the number; tap . for the decimal point and (−) to make it negative.' : 'Type the number. Tap . for the decimal point.',
-    list: separator === '×' ? 'Type a prime, tap Next, then type the next one.' : 'Type a number, tap Next, then type the next one.',
+    list: separator === '×' ? 'Type a prime, tap Next number, then type the next one.' : 'Type a number, tap Next number, then type the next one.',
   }[answerKind] || (allowFractions ? 'Tap a/b for a fraction, 1 a/b for a mixed number.' : allowNegative ? 'Type a number. Tap (−) to make it negative.' : 'Type a whole number.');
   if (allowNegative && allowFractions && answerKind === 'standard') hint.textContent += ' Tap (−) to make it negative.';
 
@@ -147,7 +151,7 @@ export function createKeypad({
       signRow.append(b);
     }
   }
-  host.append(...(answerKind === 'inequality' ? [signRow] : []), display, live, hint, pad, skip);
+  host.append(...(answerKind === 'inequality' ? [signRow] : []), display, live, full, hint, pad, skip);
   document.addEventListener('keydown', onKeyDown);
   render();
 
@@ -218,6 +222,8 @@ export function createKeypad({
     plusMinus.hidden = !linear;
     plusMinus.textContent = state.negCst ? '−' : '+';
     display.dataset.mode = state.mode;
+    full.hidden = !state.full;
+    full.textContent = state.full ? `That box is full (${maxLength(state)} ${state.kind === 'decimal' ? 'characters' : 'digits'}). Delete one to change it.` : '';
     live.textContent = `Your answer: ${describeAnswer(state)}`;
     const ready = canSubmit(state);
     check.disabled = ready === null ? !readAnswer(toRawAnswer(state)).ok : !ready;
@@ -231,7 +237,7 @@ export function createKeypad({
   }
 
   function key(k) {
-    const label = k === 'next' && answerKind === 'linear' ? { text: 'Next', aria: 'Next box' } : LABELS[k];
+    const label = k === 'next' && answerKind === 'linear' ? { text: 'Next', aria: 'Next' } : LABELS[k];
     const b = button('key', label ? label.text : k);
     if (label) {
       b.setAttribute('aria-label', label.aria);

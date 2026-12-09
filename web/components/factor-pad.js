@@ -17,7 +17,7 @@ const TEMPLATES = {
   pair: ['(', { box: 0, lead: true }, ',', { box: 1, lead: true }, ')'],
 };
 export const BOX_COUNT = { product: 3, binomials: 2, gcf: 3, 'binomials-a': 4, pair: 2 };
-const MAX_DIGITS = 3;
+export const MAX_DIGITS = 3;
 
 export function createFactorPad({ host, form, onSubmit, onSkip }) {
   const template = TEMPLATES[form];
@@ -25,6 +25,7 @@ export function createFactorPad({ host, form, onSubmit, onSkip }) {
   const digits = Array(n).fill('');
   const neg = Array(n).fill(false);
   let focus = 0;
+  let full = false; // the last digit was refused because the box is full
 
   host.replaceChildren();
   host.classList.add('answer-area');
@@ -55,7 +56,10 @@ export function createFactorPad({ host, form, onSubmit, onSkip }) {
   skip.className = 'skip';
   skip.textContent = 'I’m not sure';
   skip.addEventListener('click', () => onSkip());
-  host.append(display, live, hint, pad, skip);
+  const fullNote = document.createElement('div');
+  fullNote.className = 'answer-full';
+  fullNote.setAttribute('role', 'status');
+  host.append(display, live, fullNote, hint, pad, skip);
   document.addEventListener('keydown', onKeyDown);
   render();
 
@@ -72,7 +76,12 @@ export function createFactorPad({ host, form, onSubmit, onSkip }) {
   function spacer() { const d = document.createElement('div'); d.className = 'key-spacer'; return d; }
 
   function press(k) {
-    if (/^\d$/.test(k)) { if (digits[focus].length < MAX_DIGITS) digits[focus] = digits[focus] === '0' ? k : digits[focus] + k; } else if (k === 'backspace') {
+    full = false;
+    if (/^\d$/.test(k)) {
+      // A full box refuses the key out loud (never silently).
+      if (digits[focus].length >= MAX_DIGITS) full = true;
+      else digits[focus] = digits[focus] === '0' ? k : digits[focus] + k;
+    } else if (k === 'backspace') {
       if (digits[focus]) digits[focus] = digits[focus].slice(0, -1);
       else if (neg[focus]) neg[focus] = false;
       else if (focus > 0) focus -= 1;
@@ -126,6 +135,8 @@ export function createFactorPad({ host, form, onSubmit, onSkip }) {
       display.append(b);
     }
     check.disabled = !ready();
+    fullNote.hidden = !full;
+    fullNote.textContent = full ? `That box is full (${MAX_DIGITS} digits). Delete one to change it.` : '';
     live.textContent = `Your answer: ${describe()}`;
   }
   function describe() {

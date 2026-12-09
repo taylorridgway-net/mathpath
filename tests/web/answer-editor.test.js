@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createAnswerState, applyKey, toRawAnswer, describeAnswer, rawToText, canSubmit, MAX_DIGITS,
+  createAnswerState, applyKey, toRawAnswer, describeAnswer, rawToText, canSubmit, MAX_DIGITS, MAX_DECIMAL,
 } from '../../web/components/answer-editor.js';
 import { checkAnswer } from '../../engine/grading/check-answer.js';
 import { fraction } from '../../engine/math/fraction.js';
@@ -176,7 +176,8 @@ test('a decimal: digits, one point, more digits; a leading point gets a 0', () =
   assert.deepEqual(raw(['point', '5'], d), { decimal: '0.5' });
   assert.deepEqual(raw(['1', 'point', 'point', '5'], d), { decimal: '1.5' }, 'only one point');
   assert.deepEqual(raw(['1', 'point', '5', 'backspace', 'backspace'], d), { decimal: '1' });
-  assert.deepEqual(raw(['1', '2', 'point', '3', '7', '5', '9', '9'], d), { decimal: '12.3759' }, 'stops at 7 characters');
+  const long = ['1', '2', 'point', ...Array(MAX_DECIMAL).fill('9')];
+  assert.equal(raw(long, d).decimal.length, MAX_DECIMAL, `stops at ${MAX_DECIMAL} characters`);
   assert.deepEqual(raw(['4', 'negate', 'point', '2'], { kind: 'decimal', allowNegative: true }), { negative: true, decimal: '4.2' });
   assert.equal(canSubmit(type(['point'], d)), false, 'a point alone can’t be sent');
   assert.equal(canSubmit(type(['point', '5'], d)), true);

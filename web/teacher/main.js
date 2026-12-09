@@ -23,6 +23,7 @@ import { studentStatus, countStatuses } from '../../engine/teacher/student-statu
 import { heldSkills, courseUnits } from '../../engine/courses/courses.js';
 import { unitReadiness } from '../../engine/courses/readiness.js';
 import { classResults } from '../../engine/teacher/results.js';
+import { firstTryCounts } from '../../engine/teacher/section-summary.js';
 import { LOG_STATES } from '../../engine/teacher/assignments.js';
 import { teachTogether } from '../../engine/teacher/groups.js';
 import { participation } from '../../engine/teacher/participation.js';
@@ -1539,12 +1540,15 @@ function sectionHistory(summary, detail) {
   const problems = problemsOf(r);
   const d = h('details', 't-history');
   const count = r.problemCount ?? problems?.length ?? 0;
-  const firstTry = r.firstTry ?? problems.filter((p) => p.outcome === 'right-first').length;
+  // Answers simplified on the retry are counted apart from clean first tries (firstTryCounts).
+  const counts = problems ? firstTryCounts(problems) : null;
+  const firstTry = counts ? counts.firstTry : r.firstTry;
+  const simplifiedNote = counts?.simplified ? ` (+${counts.simplified} after simplifying)` : '';
   const mins = Math.round((r.seconds ?? r.times.reduce((n, x) => n + x, 0) / 1000) / 60);
   const sum = h('summary', 't-history-sum');
   sum.append(
     h('span', 't-history-title', `${r.review ? (wholeSectionIds.has(r.section) ? 'Refresher: ' : 'Quick review: ') : ''}${sectionTitle.get(r.section)}${r.attemptNo > 1 ? ` (try ${r.attemptNo})` : ''}`),
-    h('span', 't-card-sub', `${day(r.finishedAt)} · ${ENDED[r.endedBy] || r.endedBy} · ${firstTry}/${count} right first try · ${mins} min`),
+    h('span', 't-card-sub', `${day(r.finishedAt)} · ${ENDED[r.endedBy] || r.endedBy} · ${firstTry}/${count} right first try${simplifiedNote} · ${mins} min`),
   );
   d.append(sum);
   if (!problems) {

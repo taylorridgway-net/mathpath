@@ -35,8 +35,12 @@
 
 import { parseDecimal } from '../../engine/math/decimal.js';
 
-export const MAX_DIGITS = 4;
-const MAX_DECIMAL = 7; // characters in a decimal answer, point included (12.375)
+// Longest answers the generators make (tests/web/answer-limits.test.js checks every generator):
+// whole numbers 6 digits (99,999 rounded to the nearest thousand is 100000), decimals 7
+// characters (5300000 in scientific notation). The limits leave room; a key past a limit is
+// refused out loud (state.full: the keypad says so), never dropped silently.
+export const MAX_DIGITS = 7;
+export const MAX_DECIMAL = 10; // characters in a decimal answer, point included (12.375)
 
 const FIELDS = {
   number: ['whole'],
@@ -51,6 +55,7 @@ const FIELDS = {
 export function createAnswerState({ allowFractions = true, allowNegative = false, kind = 'standard' } = {}) {
   const mode = ['remainder', 'list', 'linear'].includes(kind) ? kind : 'number';
   return Object.freeze({
+    full: false, // the last key was refused because the box is full (the keypad says so)
     mode, kind, negative: false, sign: null, whole: '', num: '', den: '', rem: '', entries: Object.freeze([]), focus: kind === 'linear' ? 'coef' : 'whole',
     coef: '', cst: '', negCoef: false, negCst: false,
     allowFractions: (kind === 'standard' || kind === 'inequality') && allowFractions,
@@ -58,16 +63,21 @@ export function createAnswerState({ allowFractions = true, allowNegative = false
   });
 }
 
+// How many characters the box with focus takes.
+export function maxLength(state) {
+  return state.kind === 'decimal' ? MAX_DECIMAL : MAX_DIGITS;
+}
+
 export function fieldsFor(mode) {
   return FIELDS[mode];
 }
 
 export function applyKey(state, key) {
-  const next = (changes) => Object.freeze({ ...state, ...changes });
+  const next = (changes) => Object.freeze({ ...state, full: false, ...changes });
 
   if (/^[0-9]$/.test(key)) {
     const value = state[state.focus];
-    if (value.length >= (state.kind === 'decimal' ? MAX_DECIMAL : MAX_DIGITS)) return state;
+    if (value.length >= maxLength(state)) return next({ full: true });
     return next({ [state.focus]: value === '0' ? key : value + key });
   }
 
@@ -96,7 +106,8 @@ export function applyKey(state, key) {
       return state.kind === 'inequality' ? next({ sign: key.slice(5) }) : state;
 
     case 'point':
-      if (state.kind !== 'decimal' || state.whole.includes('.') || state.whole.length >= MAX_DECIMAL - 1) return state;
+      if (state.kind !== 'decimal' || state.whole.includes('.')) return state;
+      if (state.whole.length >= MAX_DECIMAL - 1) return next({ full: true });
       return next({ whole: `${state.whole || '0'}.` });
 
     case 'next':

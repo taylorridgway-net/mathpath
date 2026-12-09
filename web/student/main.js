@@ -10,6 +10,7 @@ import { buildGraphIndex } from '../../engine/graph/graph-index.js';
 import { generators } from '../../engine/generators/index.js';
 import { replayDiagnostic, compactResult, catchUpTargets, catchUpName, fixedGaps, recheckPlan } from '../../engine/diagnostic/diagnostic.js';
 import { buildPath } from '../../engine/lessons/path.js';
+import { nextStep } from '../../engine/lessons/next-step.js';
 import { memoryState } from '../../engine/lessons/memory.js';
 import { seedFor } from '../../engine/seeds.js';
 import { renderMath } from '../components/render-math.js';
@@ -369,14 +370,19 @@ function showDone() {
   strong.append(h('h2', 'block-title', 'You showed you can'));
   strong.append(list(shown.map(name), 'Nothing yet in this part. That’s fine: this is where we start.'));
   strong.append(nicknameForm());
+  // One obvious next thing: the first unfinished step on the path, with why (pilot finding).
+  // Everything else (quick checks, later checks, memory checks, the whole path) stays below,
+  // with ordinary buttons, so there's a single primary button on the page.
+  const step = nextStep(path, { progress: sectionProgress, graph });
   const next = h('div', 'done-block');
   next.append(h('h2', 'block-title', 'What to work on, in order'));
-  next.append(pathList(path));
+  next.append(pathList(path, { primaryShown: Boolean(step) }));
   const grid = h('div', 'path-grid');
   grid.append(next, strong);
   // A quick check on questions that were "can't check yet" (the student has since fixed
   // what they rested on) comes first: it's short and about what they just worked on.
   // It doesn't wait for the next check (owner left it to Claude, 2026-11-21): either can go first.
+  if (step) screen.append(startHereCard(step));
   const plan = recheck();
   if (plan) {
     const card = h('div', 'done-block catch-up');
@@ -386,7 +392,7 @@ function showDone() {
       h('p', 'lede', `You worked on ${plan.fixed.map(name).join(', ').toLowerCase()}. Now we can check ${plan.targets.map(name).join(', ').toLowerCase()}, which builds on it. A few questions.`),
     );
     const actions = h('div', 'actions');
-    actions.append(btn('button button-primary', 'Start the quick check', () => beginCatchUp(plan)));
+    actions.append(btn(step ? 'button' : 'button button-primary', 'Start the quick check', () => beginCatchUp(plan)));
     card.append(actions);
     screen.append(card);
   }
@@ -395,17 +401,17 @@ function showDone() {
     const named = catchUpName(fracDiagnostic, newSkills);
     const card = h('div', 'done-block catch-up');
     card.append(
-      h('h2', 'block-title', named ? `Next: the ${named.toLowerCase()}` : 'New topics to check'),
+      h('h2', 'block-title', named ? `${step ? 'When you’re ready' : 'Next'}: the ${named.toLowerCase()}` : 'New topics to check'),
       h('p', 'lede', named
         ? `A few questions about these topics: ${newSkills.map(name).join('; ')}. Your answers add them to your path.`
         : `MathPath has new topics since your check: ${newSkills.map(name).join(', ')}. Answer a few questions so your path includes them.`),
     );
     const actions = h('div', 'actions');
-    actions.append(btn(plan ? 'button' : 'button button-primary', named ? `Start the ${named.toLowerCase()}` : 'Start the catch-up check', () => beginCatchUp()));
+    actions.append(btn(plan || step ? 'button' : 'button button-primary', named ? `Start the ${named.toLowerCase()}` : 'Start the catch-up check', () => beginCatchUp()));
     card.append(actions);
     screen.append(card);
   }
-  const memory = memoryCard();
+  const memory = memoryCard({ primary: !step && !plan && !newSkills.length });
   if (memory) screen.append(memory);
   screen.append(grid, practiceCard());
 
@@ -468,7 +474,9 @@ function sectionState(sectionId) {
   return ['Not started', 'muted', 'Start'];
 }
 
-function pathList(path) {
+// primaryShown: the "Start here" card already has the page's primary button; the list then
+// marks that step instead of giving it a second primary button.
+function pathList(path, { primaryShown = false } = {}) {
   if (!path.length) return h('p', 'empty', 'Nothing to work on here right now.');
   const ol = h('ol', 'path');
   let nextMarked = false;
@@ -532,13 +540,41 @@ function pathList(path) {
       li.append(text, b);
     } else {
       text.append(pill(label, tone));
-      const primary = !nextMarked && tone !== 'good';
-      if (primary) nextMarked = true;
-      li.append(text, btn(primary ? 'button button-primary' : 'button', action, () => goToSection(item.section, { review })));
+      const first = !nextMarked && tone !== 'good';
+      if (first) nextMarked = true;
+      if (first && primaryShown) {
+        li.classList.add('is-next');
+        text.append(pill('Start here', 'info'));
+      }
+      li.append(text, btn(first && !primaryShown ? 'button button-primary' : 'button', action, () => goToSection(item.section, { review })));
     }
     ol.append(li);
   });
   return ol;
+}
+
+// A path step's progress, for nextStep(): 'done' | 'in-progress' | 'tried' | 'redo' | 'not-started'.
+function sectionProgress(sectionId) {
+  const [label, tone] = sectionState(sectionId);
+  if (tone === 'good') return 'done';
+  return { 'In progress': 'in-progress', 'Tried, not finished': 'tried', 'Your teacher asked you to redo this': 'redo' }[label] || 'not-started';
+}
+
+// "Start here": the first unfinished step on the path, why it's first, one big button.
+function startHereCard(step) {
+  const { item, action, reason } = step;
+  const review = item.review && !triedBefore(item.section);
+  const card = h('div', 'done-block start-here');
+  card.dataset.startHere = item.section;
+  card.append(
+    h('p', 'eyebrow', item.assigned ? `From your teacher: ${item.lessonTitle}` : item.lessonTitle),
+    h('h2', 'block-title', review ? `Quick review: ${item.title}` : item.title),
+    h('p', 'lede', reason),
+  );
+  const actions = h('div', 'actions');
+  actions.append(btn('button button-primary', action, () => goToSection(item.section, { review })));
+  card.append(actions);
+  return card;
 }
 
 function triedBefore(sectionId) {
@@ -582,7 +618,7 @@ function memoryStates() {
 }
 
 // "Memory check" items when one is due, and a refresher for anything that slipped.
-function memoryCard() {
+function memoryCard({ primary = true } = {}) {
   const items = memoryStates().filter((m) => m.status === 'due' || m.status === 'slipping');
   if (!items.length) return null;
   const card = h('div', 'done-block catch-up memory-card');
@@ -596,11 +632,11 @@ function memoryCard() {
       const id = `memory:${m.lesson.skill}`;
       text.append(h('span', 'path-title', `Memory check: ${m.lesson.title}`));
       text.append(h('span', 'path-note', `You mastered this ${weeksAgo(m.lastAt)}.`));
-      li.append(text, btn('button button-primary', loadProgress(id) ? 'Continue' : 'Start', () => goToMemoryCheck(m.lesson.skill)));
+      li.append(text, btn(primary ? 'button button-primary' : 'button', loadProgress(id) ? 'Continue' : 'Start', () => goToMemoryCheck(m.lesson.skill)));
     } else {
       text.append(h('span', 'path-title', `Refresher: ${m.lesson.title}`));
       text.append(h('span', 'path-note', 'Slipped a little in the memory check. Whole problems until it’s back.'));
-      li.append(text, btn('button button-primary', loadProgress(m.whole) ? 'Continue' : 'Start', () => goToSection(m.whole, { review: true })));
+      li.append(text, btn(primary ? 'button button-primary' : 'button', loadProgress(m.whole) ? 'Continue' : 'Start', () => goToSection(m.whole, { review: true })));
     }
     ol.append(li);
   }

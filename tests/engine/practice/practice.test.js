@@ -252,3 +252,41 @@ test('memory check replays identically (server re-grading)', () => {
   const { result, answers } = run(memorySetup, (pr, attempt, i) => (i === 1 ? {} : right(pr)));
   assert.deepEqual(replayPractice(memorySetup, answers).result(), result);
 });
+
+// ---- pilot finding: 6/8 then 3/4 was shown as "right on the first try" ----
+import { firstTryCounts, firstTryText, sectionSummary } from '../../../engine/teacher/section-summary.js';
+
+test('6/8 -> simplify hint -> 3/4: right value first, simplified on the retry; summaries count it apart', () => {
+  // A real problem whose answer is 3/4, answered 6/8 and then 3/4.
+  const p = startPractice(section('frac.add-sub.simplify-result'));
+  const cur = p.currentProblem();
+  const v = reduce(cur.problem.answer.value);
+  const r1 = p.submit({ num: v.n * 2, den: v.d * 2 });
+  assert.deepEqual(r1, { status: 'not-simplified', retry: true, feedback: { kind: 'simplify' } }, 'the simplify feedback stays');
+  const r2 = p.submit({ num: v.n, den: v.d });
+  assert.equal(r2.outcome, 'right-first', 'mastery rule unchanged: counts as first-try right');
+  const done = p.result().problems[0];
+  assert.equal(done.simplifiedOnRetry, true);
+  // Summaries: not a clean first try.
+  assert.deepEqual(firstTryCounts([done]), { firstTry: 0, simplified: 1 });
+  assert.equal(firstTryText([done]), '0 right on the first try, plus 1 after simplifying');
+});
+
+test('summary counts: clean first tries vs simplified on the retry; mastery still reached the same way', () => {
+  // Every problem: unsimplified first, then simplified. The session still passes (owner rule),
+  // but the saved summary says none were right on the first try, and the replay agrees.
+  const setup = section('frac.add-sub.simplify-result');
+  const { result, answers } = run(setup, (pr, attempt) => (attempt === 1 ? unsimplified(pr) : right(pr)));
+  assert.equal(result.endedBy, 'passed');
+  assert.equal(sectionSummary(result).firstTry, 0);
+  assert.equal(firstTryCounts(result.problems).simplified, result.problemCount);
+  const replayed = replayPractice(setup, answers).result();
+  assert.deepEqual(replayed.problems.map((x) => Boolean(x.simplifiedOnRetry)), result.problems.map((x) => Boolean(x.simplifiedOnRetry)), 'the server re-grade sees the same thing');
+  // A student who simplifies right away: all clean first tries.
+  const clean = run(setup, (pr) => right(pr)).result;
+  assert.equal(sectionSummary(clean).firstTry, clean.problemCount);
+  assert.equal(firstTryText(clean.problems, { of: clean.problemCount }), `${clean.problemCount} of ${clean.problemCount} right on the first try`);
+  // Skill mastery with every answer simplified on the retry: still mastered (criteria unchanged).
+  const sk = run(skill, (pr, attempt) => (attempt === 1 && pr.answer.type === 'fraction' && reduce(pr.answer.value).d > 1 ? unsimplified(pr) : right(pr))).result;
+  assert.equal(sk.provisionalMastery, true);
+});
