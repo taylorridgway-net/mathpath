@@ -502,3 +502,15 @@ test('assign a lesson to two students, skip a step for one: summaries, records a
   assert.deepEqual(server.student.login(a.code).summary.assigned, []);
   assert.equal(server.student.login(b.code).summary.assigned.length, 1, 'the other student keeps it');
 });
+
+test('the student\'s page learns which skills the teacher verified on paper: latest decision counts; a redo clears it', () => {
+  const { server, kid } = fresh();
+  const marks = [1, 1, 1, 1, 1, 0];
+  server.teacher.verify(T1, { studentId: kid.id, skillId: 'frac.add-sub', version: 'A', marks, decision: 'verified' });
+  assert.deepEqual(server.student.login(kid.code).summary.verified, ['frac.add-sub']);
+  server.teacher.verify(T1, { studentId: kid.id, skillId: 'frac.add-sub', version: 'B', marks, decision: 'not-yet' });
+  assert.deepEqual(server.student.login(kid.code).summary.verified, [], 'the teacher\'s later "not yet" wins');
+  server.teacher.verify(T1, { studentId: kid.id, skillId: 'frac.add-sub', version: 'A', marks, decision: 'verified' });
+  server.teacher.resetSkill(T1, kid.id, 'frac.add-sub');
+  assert.deepEqual(server.student.login(kid.code).summary.verified, [], 'sent back to redo: the old paper test no longer counts');
+});

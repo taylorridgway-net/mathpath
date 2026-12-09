@@ -529,6 +529,8 @@ export function createServer({ store, setup, now = () => new Date().toISOString(
         resets: { ...(student.summary.resets || {}), [skillId]: at },
         // Memory checks start again from the next platform mastery.
         memory: { ...(student.summary.memory || {}), [skillId]: [] },
+        // Paper tests from before the reset no longer count (the student's page shows this too).
+        verified: (student.summary.verified || []).filter((v) => v !== skillId),
       };
       store.appendRecord('resets', { studentId, skillId, by: email, at });
       store.putStudent({ ...student, summary });
@@ -580,6 +582,9 @@ export function createServer({ store, setup, now = () => new Date().toISOString(
       }
       const { code, ...row } = rec;
       store.appendRecord('verifications', { studentId, ...row });
+      // The student's page shows which skills the teacher verified on paper (latest decision counts).
+      const verified = (student.summary.verified || []).filter((v) => v !== skillId);
+      store.putStudent({ ...student, summary: { ...student.summary, verified: rec.decision === 'verified' ? [...verified, skillId] : verified } });
       log(email, studentId, `Paper test ${skillId} (version ${version}): ${rec.score}/${rec.outOf}`, '', decision === 'verified' ? 'Verified' : 'Not yet');
       return { ok: true, verification: { studentId, ...row } };
     }));
