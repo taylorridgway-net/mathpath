@@ -255,6 +255,24 @@ function frame(title, { tabs = true } = {}) {
   return screen;
 }
 
+// Redraw the same screen after an in-page change (area tabs, a skill's columns, sorting, a
+// paper-test version, assigning from a card): stay where the teacher was on the page, with
+// keyboard focus on the same control if it's still there. Changing tabs still starts at the top.
+function renderInPlace() {
+  const y = window.scrollY;
+  const was = document.activeElement;
+  const same = was && was !== document.body ? { tag: was.tagName, cls: was.className, text: was.textContent } : null;
+  const opened = [...app.querySelectorAll('details')].map((d) => d.open); // e.g. a unit card on the Units tab
+  render();
+  const details = [...app.querySelectorAll('details')];
+  if (details.length === opened.length) details.forEach((d, i) => { d.open = opened[i]; });
+  window.scrollTo(0, y);
+  if (same) {
+    const match = [...app.querySelectorAll(same.tag)].find((e) => e.className === same.cls && e.textContent === same.text);
+    match?.focus({ preventScroll: true });
+  }
+}
+
 function render() {
   ({ overview, groups, units: unitsTab, participation: participationTab, results: resultsTab, paper, lessons: lessonsTab, roster })[tab]();
 }
@@ -425,14 +443,14 @@ function overview() {
   const sort = h('select', 't-select');
   for (const [v, l] of [['name', 'Sort: name'], ['help', 'Sort: needs most help'], ['active', 'Sort: least active']]) sort.append(new Option(l, v));
   sort.value = sortBy;
-  sort.addEventListener('change', () => { sortBy = sort.value; render(); });
+  sort.addEventListener('change', () => { sortBy = sort.value; renderInPlace(); });
   controls.append(sort);
   // Which area's skills the table shows.
   const areaPick = h('div', 't-controls t-area-pick');
   areaPick.setAttribute('role', 'group');
   areaPick.setAttribute('aria-label', 'Area');
   for (const area of [...AREAS, { id: 'all', name: 'All areas' }]) {
-    const b = btn(`t-tab${heatArea === area.id ? ' is-on' : ''}`, area.name, () => { heatArea = area.id; expandedSkill = null; render(); });
+    const b = btn(`t-tab${heatArea === area.id ? ' is-on' : ''}`, area.name, () => { heatArea = area.id; expandedSkill = null; renderInPlace(); });
     b.setAttribute('aria-pressed', String(heatArea === area.id));
     areaPick.append(b);
   }
@@ -460,7 +478,7 @@ function overview() {
   for (const col of columns) {
     const th = h('th', col.sub ? 't-subhead' : '');
     if (col.skill) {
-      const b = btn('t-colbtn', shortName(col.id), () => { expandedSkill = expandedSkill === col.id ? null : col.id; render(); });
+      const b = btn('t-colbtn', shortName(col.id), () => { expandedSkill = expandedSkill === col.id ? null : col.id; renderInPlace(); });
       b.setAttribute('aria-expanded', String(expandedSkill === col.id));
       th.append(b);
     } else {
@@ -561,7 +579,7 @@ function groups() {
     }
     card.append(chips(group.students));
     if (group.foundation) {
-      card.append(btn('button', `I’ve checked this for all ${group.students.length}`, () => clearFoundations(group.students, group.target, render)));
+      card.append(btn('button', `I’ve checked this for all ${group.students.length}`, () => clearFoundations(group.students, group.target, renderInPlace)));
     }
     nextCol.append(card);
   }
@@ -586,7 +604,7 @@ function groups() {
       const already = group.students.every((c) => students.find((x) => x.code === c).status.assigned.some((a) => a.lesson === lesson.skill && (!a.section || a.section === step.id)));
       card.append(already
         ? h('p', 't-card-note', `“${step.title}” is on all their paths (from you).`)
-        : btn('button', `Put “${step.title}” at the top of their paths`, () => changePath(group.students, 'assign', lesson.skill, step.id, render)));
+        : btn('button', `Put “${step.title}” at the top of their paths`, () => changePath(group.students, 'assign', lesson.skill, step.id, renderInPlace)));
     }
     mistakeCol.append(card);
   }
@@ -636,7 +654,7 @@ function unitsTab() {
         if (lesson) {
           const all = codes.every((code) => students.find((x) => x.code === code).status.assigned.some((a) => a.lesson === skill && !a.section));
           row.append(all ? h('p', 't-hint', `“${lesson.title}” is on their paths (from you).`)
-            : btn('button', `Put “${lesson.title}” at the top of their paths`, () => changePath(codes, 'assign', skill, null, render)));
+            : btn('button', `Put “${lesson.title}” at the top of their paths`, () => changePath(codes, 'assign', skill, null, renderInPlace)));
         }
         card.append(row);
       }
@@ -916,7 +934,7 @@ function lessonsTab() {
         card.append(all
           ? h('p', 't-hint', `On ${cls ? `everyone in ${cls.name}` : 'all your students'}’s path (from you).`)
           : confirmBtn('t-link', `Put this lesson at the top of ${cls ? `${cls.name}’s` : 'every student’s'} path (${who.length})`, `Tap again to give it to ${who.length} student${who.length > 1 ? 's' : ''}`,
-            () => changePath(who.map((st) => st.code), 'assign', lesson.skill, null, render)));
+            () => changePath(who.map((st) => st.code), 'assign', lesson.skill, null, renderInPlace)));
       }
       for (const sec of lesson.sections) {
         const row = h('div', 't-lesson-row');
@@ -1023,7 +1041,7 @@ function paper() {
   });
   pick.append(skillPick);
   for (const v of test.versions) {
-    pick.append(btn(`t-tab${v.id === paperVersion ? ' is-on' : ''}`, `Version ${v.id}`, () => { paperVersion = v.id; render(); }));
+    pick.append(btn(`t-tab${v.id === paperVersion ? ' is-on' : ''}`, `Version ${v.id}`, () => { paperVersion = v.id; renderInPlace(); }));
   }
   left.append(pick);
   const sheet = h('ol', 't-paper-preview');
@@ -1049,7 +1067,7 @@ function paper() {
   const who = h('select', 't-select');
   for (const [v, l] of [['ready', 'Ready to verify (platform mastery)'], ['all', 'Everyone']]) who.append(new Option(l, v));
   who.value = paperWho;
-  who.addEventListener('change', () => { paperWho = who.value; render(); });
+  who.addEventListener('change', () => { paperWho = who.value; renderInPlace(); });
   right.append(who);
   const pool = shown()
     .filter((s) => paperWho === 'all' || s.status.skills[skillId] === 'platform')
@@ -1075,7 +1093,7 @@ function scoreCard(s, skillId, version) {
   const latest = past.slice().sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
   if (latest?.decision === 'not-yet' && s.status.skills[skillId] === 'platform') {
     const row = h('div', 't-controls');
-    row.append(h('span', 't-hint', 'Not yet on paper.'), sendBackButton(s, skillId, render));
+    row.append(h('span', 't-hint', 'Not yet on paper.'), sendBackButton(s, skillId, renderInPlace));
     card.append(row);
   }
   const marks = (marksDraft[s.code] ||= version.items.map(() => null));
