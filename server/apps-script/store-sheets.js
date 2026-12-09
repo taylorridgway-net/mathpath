@@ -85,6 +85,11 @@ export function createSheetsStore({ spreadsheet, lockService, memo = null }) {
   const cache = new Map(); // `${tab}|full` or `${tab}|summary` -> rows
   const rowNumbers = new Map(); // `${tab}|full` -> sheet row number of each row in cache
   const studentRow = new Map(); // student id -> sheet row (rows never move, so this outlives the lock)
+  // New rows waiting to be written, per tab. While a change holds the lock, rows are collected
+  // and each tab gets ONE write when the change is done (Google: about 0.3 s per write, so a
+  // roster of 35 students went from about 105 writes, 30 s, to 3). Outside a lock: written at once.
+  const pending = new Map(); // tab -> [{ obj }]
+  let locked = false;
 
   function tab(name) {
     if (!headers.has(name)) {
@@ -116,7 +121,8 @@ export function createSheetsStore({ spreadsheet, lockService, memo = null }) {
       const values = lastRow < 2 ? [] : sheet.getRange(2, 1, lastRow - 1, width).getValues();
       // Keep each row's sheet row number (blank rows are skipped, so it isn't just the index).
       const kept = values.map((r, i) => [r, i + 2]).filter(([r]) => r.some((v) => v !== ''));
-      cache.set(key, kept.map(([r]) => fromRow(header.slice(0, width), r)));
+      // Plus rows added earlier in this request and not written yet (they have no row number yet).
+      cache.set(key, [...kept.map(([r]) => fromRow(header.slice(0, width), r)), ...(pending.get(name) || []).map(({ obj }) => obj)]);
       rowNumbers.set(key, kept.map(([, n]) => n));
       if (name === 'Students' && !summary) {
         cache.get(key).forEach((st, i) => studentRow.set(st.id, kept[i][1]));
@@ -146,11 +152,48 @@ export function createSheetsStore({ spreadsheet, lockService, memo = null }) {
   // Add a row without reading the tab (a save never re-reads past saves).
   function append(name, obj) {
     const { sheet, header } = tab(name);
-    sheet.appendRow(toRow(header, obj));
+    if (locked) {
+      if (!pending.has(name)) pending.set(name, []);
+      pending.get(name).push({ obj });
+    } else {
+      sheet.appendRow(toRow(header, obj));
+    }
     for (const key of [`${name}|full`, `${name}|summary`]) if (cache.has(key)) cache.get(key).push(obj);
   }
 
+  // Write the collected rows: one setValues per tab, just below its last row (we hold the
+  // lock, so nobody else is writing). Rows are written as they are now, so a row added and
+  // then changed in the same request is written once, changed.
+  function flush() {
+    for (const [name, list] of pending) {
+      const { sheet, header } = tab(name);
+      const first = sheet.getLastRow() + 1;
+      sheet.getRange(first, 1, list.length, header.length).setValues(list.map(({ obj }) => toRow(header, obj)));
+      if (name === 'Students') {
+        list.forEach(({ obj }, i) => studentRow.set(obj.id, first + i));
+        if (memo) memo.putAll(Object.fromEntries(list.map(({ obj }, i) => [`row:${obj.code}`, String(first + i)])), MEMO_SECONDS);
+      }
+    }
+    pending.clear();
+  }
+
+  // A row added earlier in this request and not written yet (its row number isn't known).
+  function pendingRow(name, key, value) {
+    return (pending.get(name) || []).find(({ obj }) => obj[key] === value) || null;
+  }
+
   function upsert(name, key, obj) {
+    // Added earlier in this request and not written yet: change it before it's written.
+    const waiting = pendingRow(name, key, obj[key]);
+    if (waiting) {
+      waiting.obj = obj;
+      for (const k of [`${name}|full`, `${name}|summary`]) {
+        const list = cache.get(k);
+        const i = list ? list.findIndex((r) => r[key] === obj[key]) : -1;
+        if (i >= 0) list[i] = obj;
+      }
+      return;
+    }
     // A student whose row we know (read this request): write it straight back.
     if (name === 'Students' && studentRow.has(obj.id) && !cache.has('Students|full')) {
       const { sheet, header } = tab(name);
@@ -164,6 +207,7 @@ export function createSheetsStore({ spreadsheet, lockService, memo = null }) {
     if (i < 0) return append(name, obj);
     const { sheet, header } = tab(name);
     const row = rowNumbers.get(`${name}|full`)[i];
+    if (row === undefined) throw new Error(`upsert: no row number for ${name} ${obj[key]}`);
     sheet.getRange(row, 1, 1, header.length).setValues([toRow(header, obj)]);
     all[i] = obj;
     if (name === 'Students' && memo) memo.put(`row:${obj.code}`, String(row), MEMO_SECONDS);
@@ -178,10 +222,21 @@ export function createSheetsStore({ spreadsheet, lockService, memo = null }) {
       try {
         cache.clear(); // someone may have written while we waited
         rowNumbers.clear();
-        return fn();
+        pending.clear();
+        locked = true;
+        const out = fn();
+        flush(); // only when the change finished: a failed change writes no new rows
+        return out;
       } finally {
+        locked = false;
+        pending.clear();
         lock.releaseLock();
       }
+    },
+    // Forget what this request has read (the next read gets the Sheet as it is now).
+    forget() {
+      cache.clear();
+      rowNumbers.clear();
     },
     isTeacher: (email) => rows('Teachers').some((r) => String(r.email).toLowerCase() === String(email).toLowerCase()),
     addTeacher(email) {

@@ -15,6 +15,7 @@ import { domainsIndex, graphFiles, misconceptionList, lessons as allLessons, dia
 import { buildGraphIndex } from '../../engine/graph/graph-index.js';
 import { generators } from '../../engine/generators/index.js';
 import { createServer } from '../core/server.js';
+import { withDashboard } from '../core/dashboard-reply.js';
 import { createSheetsStore, ensureTabs } from './store-sheets.js';
 
 /* global SpreadsheetApp, LockService, CacheService, PropertiesService, HtmlService, Session, Utilities, Logger */
@@ -49,7 +50,7 @@ function server() {
   // Google's script cache makes saves faster; without it everything still works (just slower).
   const memo = typeof CacheService !== 'undefined' ? CacheService.getScriptCache() : null;
   const store = createSheetsStore({ spreadsheet: openSpreadsheet(), lockService: LockService, memo });
-  return createServer({ store, setup: setupData, random });
+  return { ...createServer({ store, setup: setupData, random }), store };
 }
 
 export function setup() {
@@ -122,7 +123,13 @@ export function apiTeacher(name, args) {
   if (!TEACHER_CALLS.includes(name)) return { error: 'bad-call', message: name };
   const email = String(Session.getActiveUser().getEmail() || '').toLowerCase();
   if (!email) return { error: 'not-a-teacher', message: 'Sign in to Google with your school account to open the dashboard.' };
-  return guarded(() => server().teacher[name](email, ...(args || [])));
+  return guarded(() => {
+    const srv = server();
+    const res = srv.teacher[name](email, ...(args || []));
+    // After a change, send the updated dashboard back in the same reply, so the page doesn't
+    // have to call again (each call to Google costs a second or more before any work starts).
+    return withDashboard(srv, name, email, res);
+  });
 }
 
 // Never let an error escape as a crash page; the browser keeps the work and retries.

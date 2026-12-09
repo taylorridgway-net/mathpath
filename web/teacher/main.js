@@ -57,6 +57,21 @@ const ME = 'you (preview)';
 const api = createApi({ setup });
 const live = !api.preview;
 let serverData = null; // live: what the server sent
+// A change on the server sends the updated dashboard back with its reply (server/apps-script/main.js
+// withDashboard), so the page doesn't have to ask again: reload() uses it when it's there.
+let freshData = null;
+{
+  const call = api.teacher;
+  api.teacher = async (...args) => {
+    const res = await call(...args);
+    if (res && res.dashboard) {
+      freshData = res.dashboard;
+      const { dashboard, ...rest } = res;
+      return rest;
+    }
+    return res;
+  };
+}
 if (live) document.querySelector('.preview-banner')?.remove();
 
 // ---------- the teacher's saved changes (preview: this browser only) ----------
@@ -710,6 +725,12 @@ function assignPicker(onPick, label = 'Add to their path') {
 
 // Live: ask the server for everything again, then redraw with `then`.
 async function reload(then = render) {
+  if (freshData) {
+    serverData = freshData;
+    freshData = null;
+    buildClass(then);
+    return;
+  }
   const res = await api.teacher('teacherData');
   if (res.error) return problem(res);
   serverData = res;

@@ -26,6 +26,7 @@ export function createMemoryStore(initial = {}) {
   return {
     data,
     withLock: (fn) => fn(),
+    forget: () => {}, // nothing to forget: every read sees the data as it is
     isTeacher: (email) => data.teachers.includes(String(email).toLowerCase()),
     addTeacher: (email) => { if (!data.teachers.includes(email.toLowerCase())) data.teachers.push(email.toLowerCase()); },
     getStudent: (id) => copy(data.students.find((s) => s.id === id)),
