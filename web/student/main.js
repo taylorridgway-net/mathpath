@@ -19,7 +19,7 @@ import { createKeypad, keypadOptionsFor } from '../components/keypad.js';
 import { loadLocal, saveLocal, removeLocal } from '../storage/local.js';
 import {
   setStudent, loadMine, saveMine, loadProgress, finishedRecords, clearAllSections,
-  saveFinished, outbox, removeFromOutbox, setAside,
+  saveFinished, outbox, drainOutbox, temporaryOutbox, rejectedCount, withSectionSnapshot,
 } from '../storage/sections.js';
 import { createApi, PREVIEW_CODE } from '../api/client.js';
 import { openSection } from './lesson.js';
@@ -28,6 +28,8 @@ import { h, section, btn, pill, list, split, swap as swapInto } from '../compone
 
 const PROFILE_KEY = 'mathpath.profile.v1'; // { code, id, nickname, summary } of the signed-in student
 const lessons = allLessons;
+const sectionsById = new Map(lessons.flatMap((lesson) =>
+  lesson.sections.map((section) => [section.id, { ...section, lesson: lesson.skill }])));
 
 const graph = buildGraphIndex(domainsIndex, graphFiles);
 const misconceptions = misconceptionList;
@@ -107,33 +109,38 @@ function signedIn(p) {
   upload();
 }
 
-function signOut() {
+function signOut(message) {
   // Nothing is deleted: unsent work stays on this device (under this student)
   // and uploads the next time they sign in here.
+  clearTimeout(retryTimer);
+  retries = 0;
+  uploadState = 'idle';
   removeLocal(PROFILE_KEY);
   profile = null;
   session = null;
   diagnostic = null;
-  showLogin();
+  showLogin(message);
 }
 
 function accountBar() {
   const bar = h('div', 'account');
   const who = profile.nickname ? `Signed in as ${profile.nickname}` : `Signed in with code ${profile.code}`;
-  bar.append(h('span', 'account-who', who), btn('account-out', 'Not you? Sign out', signOut));
+  bar.append(h('span', 'account-who', who), btn('account-out', 'Not you? Sign out', () => signOut()));
   bar.append(saveStatus());
   return bar;
 }
 
-// "All your work is saved" / "2 finished parts waiting to upload".
 function saveStatus() {
   const n = outbox().length;
+  const rejected = rejectedCount();
   const el = h('span', 'save-status');
   el.setAttribute('aria-live', 'polite');
-  if (!n) el.textContent = 'All your work is saved.';
-  else if (uploadState === 'uploading') el.textContent = 'Saving…';
-  else el.textContent = `${n} finished part${n === 1 ? '' : 's'} saved on this device, waiting to upload. It will try again automatically.`;
-  el.classList.toggle('is-waiting', n > 0);
+  if (n && temporaryOutbox()) el.textContent = 'Keep this tab open. Your work is waiting to upload and can’t be saved on this device.';
+  else if (n && uploadState === 'uploading') el.textContent = 'Saved on this device · Uploading…';
+  else if (n) el.textContent = 'Saved on this device · Upload will retry automatically.';
+  else if (!rejected) el.textContent = api.preview ? 'Preview only' : 'Finished work synced';
+  if (rejected) el.append(` ${rejected} submission${rejected === 1 ? '' : 's'} couldn’t sync. Tell your teacher.`);
+  el.classList.toggle('is-waiting', n > 0 || rejected > 0);
   return el;
 }
 
@@ -146,31 +153,32 @@ let retryTimer = null;
 
 async function upload() {
   if (!profile || uploadState === 'uploading') return;
+  const owner = profile;
   clearTimeout(retryTimer);
   uploadState = 'uploading';
-  for (const record of outbox()) {
-    const res = await api.student('saveRecord', profile.code, record);
-    if (res.ok) {
-      removeFromOutbox(record.saveId);
-      profile.summary = res.summary;
-      saveLocal(PROFILE_KEY, profile);
-    } else if (['network', 'busy', 'server'].includes(res.error)) {
-      uploadState = 'offline';
-      refreshStatus();
-      const wait = RETRY_SECONDS[Math.min(retries, RETRY_SECONDS.length - 1)];
-      retries++;
-      // A little randomness, so a whole class doesn't retry in the same second.
-      retryTimer = setTimeout(upload, (wait + Math.random() * 10) * 1000);
-      return;
-    } else if (res.error === 'unknown-code') {
-      uploadState = 'idle';
-      return showLogin('Your code has changed. Ask your teacher for your new one. Your work is still saved on this device.');
-    } else {
-      setAside(record, res.error);
-    }
+  refreshStatus();
+  const error = await drainOutbox(
+    (record) => api.student('saveRecord', owner.code, record),
+    () => profile === owner,
+    (summary) => {
+      owner.summary = summary;
+      saveLocal(PROFILE_KEY, owner);
+    },
+  );
+  if (profile !== owner) return;
+  if (error === 'unknown-code') return signOut('Your code has changed. Ask your teacher for your new one.');
+  if (error) {
+    uploadState = 'offline';
+    refreshStatus();
+    const wait = RETRY_SECONDS[Math.min(retries, RETRY_SECONDS.length - 1)];
+    retries++;
+    // Spread retries when a class saves together.
+    retryTimer = setTimeout(upload, (wait + Math.random() * 10) * 1000);
+    return;
   }
   uploadState = 'idle';
   retries = 0;
+  if (outbox().length) return upload();
   refreshStatus();
   // A quick check can only be offered once the server has the work it rests on: if the path
   // is showing and one has just become available (or gone), draw the path again.
@@ -354,24 +362,94 @@ function finishDiagnostic() {
 // ---------- the path ----------
 
 function showDone() {
-  const result = diagnostic.result();
-  const name = (id) => graph.get(id).name;
-  const path = buildPath({
+  return withSectionSnapshot(renderPath);
+}
+
+function currentPath(result) {
+  return buildPath({
     result, lessons, graph, cleared: profile.summary.cleared || [], waitForTeacher: masteryRules.default.paths?.waitForTeacherChecks,
     assigned: profile.summary.assigned || [], skipped: profile.summary.skipped || [], held: held(),
   });
+}
+
+// Only local records include completion dates. Use school-day boundaries in
+// the student's time zone and count a step once per day, even on a replay.
+const WARMUP_GOAL = 2;
+function activityThisWeek() {
+  const now = new Date(clock());
+  const monday = new Date(now);
+  monday.setDate(now.getDate() - (now.getDay() + 6) % 7);
+  monday.setHours(0, 0, 0, 0);
+  const days = Array.from({ length: 7 }, () => new Set());
+  for (const record of finishedRecords()) {
+    if (record.type !== 'lesson-section' || !(record.passed || record.provisionalMastery)) continue;
+    const date = new Date(record.finishedAt);
+    if (date >= monday && date <= now) days[(date.getDay() + 6) % 7].add(record.section);
+  }
+  const today = (now.getDay() + 6) % 7;
+  const todayCount = days[today].size;
+  return { days, today, todayCount, warmupComplete: todayCount >= WARMUP_GOAL };
+}
+
+function warmupCard(activity, hasStep) {
+  const { days, today, todayCount, warmupComplete } = activity;
+  const card = h('section', 'done-block warmup-card');
+  const row = h('div', 'warmup-row');
+  const ring = h('div', 'warmup-ring', warmupComplete ? '✓' : `${todayCount}/${WARMUP_GOAL}`);
+  ring.style.setProperty('--completed', String(Math.min(1, todayCount / WARMUP_GOAL)));
+  ring.setAttribute('aria-hidden', 'true');
+  const description = h('div');
+  const title = warmupComplete ? 'Warm-up complete!' : hasStep ? 'Today’s warm-up' : 'Today’s progress';
+  const message = warmupComplete ? 'You can stop here or keep going.'
+    : hasStep ? `Pass ${WARMUP_GOAL} different lesson steps. ${todayCount ? 'One to go!' : ''}`
+      : `${todayCount} lesson ${todayCount === 1 ? 'step' : 'steps'} passed today.`;
+  description.append(h('h2', 'block-title', title), h('p', 'path-note', message));
+  row.append(ring, description);
+  const week = h('ol', 'week-days');
+  const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  days.forEach((steps, index) => {
+    const day = h('li', steps.size ? 'has-steps' : '');
+    if (index === today) day.setAttribute('aria-current', 'date');
+    day.append(h('span', '', labels[index]), h('strong', '', index > today ? '·' : String(steps.size)));
+    week.append(day);
+  });
+  card.append(row, h('p', 'week-label', 'Steps passed this week on this device'), week);
+  return card;
+}
+
+function getNextStep() {
+  if (!session?.finished) return null;
+  return withSectionSnapshot(() => {
+    const step = nextStep(currentPath(diagnostic.result()), { progress: sectionProgress, graph });
+    if (!step) return null;
+    const { item } = step;
+    const { warmupComplete } = activityThisWeek();
+    return {
+      title: item.title === 'Putting it together' ? item.lessonTitle : item.title,
+      start: () => goToSection(item.section, { review: item.review && !triedBefore(item.section) }),
+      warmupComplete,
+    };
+  });
+}
+
+function renderPath() {
+  const result = diagnostic.result();
+  const name = (id) => graph.get(id).name;
+  const path = currentPath(result);
 
   const screen = section('screen screen-done');
-  screen.append(accountBar());
-  screen.append(h('p', 'eyebrow', 'MathPath'), h('h1', 'title', profile.nickname ? `${profile.nickname}’s path` : 'Your path'));
+  const header = h('header', 'path-header');
+  header.append(h('strong', 'path-brand', 'MathPath'), accountBar());
+  screen.append(header, h('h1', 'title', profile.nickname ? `${profile.nickname}’s path` : 'Your path'));
 
-  // The page, top to bottom (owner, 2026-12-09):
-  //   1. Start here: the one recommendation (the page's only primary button)
-  //   2. Diagnostics: a quick check, then the next diagnostic, each labelled as a check
-  //   3. What to practice: only the steps still to do (done ones move to "Done")
-  //   4. Keep it fresh (memory checks), 5. My skills (overview), 6. Done (practise again)
   const step = nextStep(path, { progress: sectionProgress, graph });
-  if (step) screen.append(startHereCard(step));
+  const sections = path.filter((item) => item.kind === 'section');
+  const doneSteps = sections.filter((item) => sectionProgress(item.section) === 'done');
+  const foundations = path.filter((item) => item.kind !== 'section' && !item.cleared);
+  const checks = [];
+  const focus = h('div', 'path-focus');
+  const activity = activityThisWeek();
+  if (step) focus.append(startHereCard(step, activity.warmupComplete));
 
   // A quick check on questions that were "can't check yet" (the student has since fixed
   // what they rested on): short, about what they just worked on. Either it or the next check can go first.
@@ -387,7 +465,7 @@ function showDone() {
     const actions = h('div', 'actions');
     actions.append(btn(step ? 'button' : 'button button-primary', 'Start the quick check', () => beginCatchUp(plan)));
     card.append(actions);
-    screen.append(card);
+    checks.push(card);
   }
   const newSkills = catchUpSkills();
   if (newSkills.length) {
@@ -404,33 +482,69 @@ function showDone() {
     const actions = h('div', 'actions');
     actions.append(btn(plan || step ? 'button' : 'button button-primary', named ? `Start the ${named.toLowerCase()}` : 'Start the catch-up check', () => beginCatchUp()));
     card.append(actions);
-    screen.append(card);
+    checks.push(card);
   }
 
-  // What's left to practice, in order. Finished steps move down to "Done".
-  const todo = h('div', 'done-block');
-  todo.dataset.todo = 'yes';
-  todo.append(h('h2', 'block-title', 'What to practice next, in order'));
-  todo.append(pathList(path, { primaryShown: Boolean(step), show: 'todo' }));
-  screen.append(todo);
+  const memory = memoryCard({ primary: !step && !checks.length });
+  if (memory) checks.push(memory);
+  if (!step && checks.length) {
+    const next = checks.shift();
+    next.classList.add('start-here');
+    focus.append(next);
+  } else if (!step && foundations.length) {
+    focus.append(pathList(foundations));
+  } else if (!step) {
+    const complete = h('div', 'done-block start-here');
+    complete.append(h('h2', 'block-title', 'You’re caught up!'),
+      h('p', 'lede', 'You can stop here or choose a skill for extra practice.'));
+    focus.append(complete);
+  }
+  focus.append(warmupCard(activity, Boolean(step)));
+  screen.append(focus);
 
-  const memory = memoryCard({ primary: !step && !plan && !newSkills.length });
-  if (memory) screen.append(memory);
-  screen.append(mySkillsCard(result));
-
-  const doneSteps = path.filter((i) => i.kind === 'section' && sectionProgress(i.section) === 'done');
+  const options = h('div', 'path-options');
+  const work = h('section', 'path-stack');
+  const progressPanel = h('section', 'path-stack');
+  work.append(h('h2', 'path-heading', 'Choose your work'));
+  progressPanel.append(h('h2', 'path-heading', 'Your progress'));
+  options.append(work, progressPanel);
+  screen.append(options);
+  if (sections.length) {
+    const progress = h('progress', 'path-progress');
+    progress.max = sections.length;
+    progress.value = doneSteps.length;
+    progress.setAttribute('aria-label', 'Steps completed on this path');
+    const meter = h('div', 'path-meter');
+    meter.append(h('strong', '', `${doneSteps.length} of ${sections.length} path steps complete`), progress);
+    progressPanel.append(meter);
+  }
+  if ((step || plan || newSkills.length || memory) && foundations.length) work.append(pathList(foundations));
+  const upcoming = sections.filter((item) => item !== step?.item && !doneSteps.includes(item));
+  if (upcoming.length) {
+    const todo = pathPanel('Other steps on your path', String(upcoming.length));
+    todo.dataset.todo = 'yes';
+    todo.append(pathList(upcoming));
+    work.append(todo);
+  }
+  if (checks.length) {
+    const other = pathPanel('More checks', 'See what’s ready');
+    other.append(...checks);
+    work.append(other);
+  }
+  work.append(practiceCard());
+  progressPanel.append(mySkillsCard(result));
   if (doneSteps.length) {
-    const done = h('details', 'done-block done-list');
-    done.append(h('summary', 'block-title', `Done (${doneSteps.length}): practise again any time`));
-    done.append(pathList(path, { show: 'done' }));
-    screen.append(done);
+    const done = pathPanel(`Completed steps (${doneSteps.length})`, 'Practice again');
+    done.append(pathList(doneSteps));
+    progressPanel.append(done);
   }
-  const me = h('div', 'done-block');
+  const me = pathPanel('Nickname');
   me.append(nicknameForm());
-  screen.append(practiceCard(), me);
+  screen.append(me);
 
   if (api.preview) {
-    screen.append(teacherView(result), previewSections());
+    const tools = pathPanel('Preview tools');
+    tools.append(teacherView(result), previewSections());
     const actions = h('div', 'actions');
     // PREVIEW ONLY: memory checks come weeks after mastery; this moves the pretend clock forward.
     actions.append(btn('button preview-only', `Preview: pretend 2 weeks have passed${api.daysSkipped() ? ` (${api.daysSkipped()} days so far)` : ''}`, () => {
@@ -442,7 +556,8 @@ function showDone() {
       clearAllSections();
       signOut();
     }));
-    screen.append(actions);
+    tools.append(actions);
+    screen.append(tools);
   }
   swap(screen);
 }
@@ -459,7 +574,9 @@ function nicknameForm() {
   form.append(label, input, save, note);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const owner = profile;
     const res = await api.student('setNickname', profile.code, input.value);
+    if (owner !== profile) return;
     if (res.ok) {
       profile.nickname = res.nickname;
       saveLocal(PROFILE_KEY, profile);
@@ -473,7 +590,7 @@ function nicknameForm() {
 
 // A section's state, from this device's records and what the server knows.
 function sectionState(sectionId) {
-  const sec = lessons.flatMap((l) => l.sections.map((s) => ({ ...s, lesson: l.skill }))).find((s) => s.id === sectionId);
+  const sec = sectionsById.get(sectionId);
   const s = profile.summary;
   // If the teacher sent the student back to redo this skill, earlier "Putting it together" work doesn't count.
   const resetAt = sec.mode === 'skill' ? s.resets?.[sec.lesson] : null;
@@ -488,17 +605,17 @@ function sectionState(sectionId) {
   return ['Not started', 'muted', 'Start'];
 }
 
-// primaryShown: the "Start here" card already has the page's primary button; the list then
-// marks that step instead of giving it a second primary button.
-// show: 'all', 'todo' (steps not done yet, and the teacher's foundations) or 'done'.
-function pathList(path, { primaryShown = false, show = 'all' } = {}) {
-  const keep = (item) => item.kind !== 'section' || show === 'all' || (show === 'done') === (sectionProgress(item.section) === 'done');
-  path = path.filter((item) => (show === 'done' ? item.kind === 'section' && keep(item) : keep(item)));
-  if (!path.length) {
-    return h('p', 'empty', show === 'todo' ? 'Nothing left to practice on your path. Nice work. Check “My skills” below, or take the next diagnostic.' : 'Nothing to work on here right now.');
-  }
+function pathPanel(title, hint = '') {
+  const panel = h('details', 'done-block path-panel');
+  const summary = h('summary', 'block-title', title);
+  if (hint) summary.append(h('span', 'path-hint', hint));
+  panel.append(summary);
+  return panel;
+}
+
+function pathList(path) {
   const ol = h('ol', 'path');
-  let nextMarked = false;
+
 
   // Foundations the teacher handles (no lesson yet, or can't be checked yet), as one item.
   const foundations = path.filter((item) => item.kind !== 'section');
@@ -507,10 +624,10 @@ function pathList(path, { primaryShown = false, show = 'all' } = {}) {
     const li = h('li', 'path-item');
     const text = h('div', 'path-text');
     text.append(
-      h('span', 'path-title', 'With your teacher first'),
+      h('span', 'path-title', 'Ask your teacher to check these skills'),
       h('span', 'path-note', allCleared
         ? 'Your teacher has checked these. You can go on.'
-        : 'One of these might be what makes the next steps hard. The app can’t teach or check them yet, so your teacher will check them with you. You can keep going in the meantime.'),
+        : 'Show this list to your teacher. You can work on any unlocked step while you wait.'),
     );
     const ul = h('ul', 'plain-list');
     for (const f of foundations) {
@@ -559,13 +676,7 @@ function pathList(path, { primaryShown = false, show = 'all' } = {}) {
       li.append(text, b);
     } else {
       text.append(pill(label, tone));
-      const first = !nextMarked && tone !== 'good';
-      if (first) nextMarked = true;
-      if (first && primaryShown) {
-        li.classList.add('is-next');
-        text.append(pill('Start here', 'info'));
-      }
-      li.append(text, btn(first && !primaryShown ? 'button button-primary' : 'button', action, () => goToSection(item.section, { review })));
+      li.append(text, btn('button', action, () => goToSection(item.section, { review })));
     }
     ol.append(li);
   });
@@ -584,18 +695,19 @@ function sectionProgress(sectionId) {
 }
 
 // "Start here": the first unfinished step on the path, why it's first, one big button.
-function startHereCard(step) {
+function startHereCard(step, warmupComplete) {
   const { item, action, reason } = step;
   const review = item.review && !triedBefore(item.section);
   const card = h('div', 'done-block start-here');
   card.dataset.startHere = item.section;
   card.append(
-    h('p', 'eyebrow', item.assigned ? `From your teacher: ${item.lessonTitle}` : item.lessonTitle),
+    h('p', 'eyebrow', warmupComplete ? 'Keep going · Optional' : 'Recommended next'),
+    h('strong', 'path-topic', item.assigned ? `From your teacher: ${item.lessonTitle}` : item.lessonTitle),
     h('h2', 'block-title', review ? `Quick review: ${item.title}` : item.title),
     h('p', 'lede', reason),
   );
   const actions = h('div', 'actions');
-  actions.append(btn('button button-primary', action, () => goToSection(item.section, { review })));
+  actions.append(btn('button button-primary', action === 'Continue' ? 'Continue lesson' : review ? 'Start review' : 'Start lesson', () => goToSection(item.section, { review })));
   card.append(actions);
   return card;
 }
@@ -606,8 +718,10 @@ function triedBefore(sectionId) {
 
 // Ask the server for the latest (e.g. the teacher just cleared a check).
 async function refreshFromServer() {
+  const owner = profile;
   const res = await api.student('login', profile.code);
-  if (res.error === 'unknown-code') return showLogin('Your code has changed. Ask your teacher for your new one. Your work is still saved on this device.');
+  if (owner !== profile) return;
+  if (res.error === 'unknown-code') return signOut('Your code has changed. Ask your teacher for your new one.');
   if (res.summary) {
     profile.summary = res.summary;
     profile.nickname = res.student.nickname;
@@ -668,15 +782,19 @@ function mySkillsCard(result) {
     slipping: memoryStates().filter((m) => m.status === 'slipping').map((m) => m.lesson.skill),
     started, hasLesson: (id) => lessons.some((l) => l.skill === id),
   });
-  const card = h('div', 'done-block my-skills');
-  card.append(h('h2', 'block-title', 'My skills'));
+  const card = pathPanel('My skills');
+  card.classList.add('my-skills');
   const c = overview.counts;
   const tally = h('div', 'my-skills-tally');
-  for (const [n, st] of [[c.verified + c.mastered, 'mastered'], [c.working + c.gap + c.review + c.slipping, 'gap'], [c.showed, 'showed']]) {
-    const label = { mastered: 'mastered', gap: 'to work on', showed: 'you showed' }[st];
-    tally.append(pill(`${n} ${label}`, SKILL_LOOK[st][1]));
+  for (const [count, label, tone] of [
+    [c.verified, 'verified on paper', 'good'],
+    [c.mastered, 'mastered in MathPath', 'good'],
+    [c.showed, 'shown in checks', 'info'],
+    [c.working + c.gap + c.review + c.slipping, 'to work on', 'muted'],
+  ]) {
+    if (count) tally.append(pill(`${count} ${label}`, tone));
   }
-  card.append(tally);
+  if (tally.childElementCount) card.querySelector('summary').append(tally);
   card.append(h('p', 'path-note', '“Mastered” counts once you pass “Putting it together”. Your teacher then checks it on paper: that makes it “Verified”.'));
   const unchecked = [];
   for (const area of overview.areas) {
@@ -715,6 +833,7 @@ function memoryCard({ primary = true } = {}) {
       li.append(text, btn(primary ? 'button button-primary' : 'button', loadProgress(m.whole) ? 'Continue' : 'Start', () => goToSection(m.whole, { review: true })));
     }
     ol.append(li);
+    primary = false;
   }
   card.append(ol);
   return card;
@@ -750,8 +869,7 @@ function goToMemoryCheck(skill) {
 // platform mastery (waiting for the paper check) come first.
 function practiceCard() {
   // Folded away (every skill is listed): open it to practise for the teacher's paper test.
-  const card = h('details', 'done-block practice-card');
-  card.append(h('summary', 'block-title', 'Practice for your teacher’s paper check (any skill)'));
+  const card = pathPanel('Paper test practice', 'Any skill');
   card.append(h('p', 'path-note', `${masteryRules.default.practice.difficulties.length} problems like your teacher’s paper test, with hints. Practice never changes your progress.`));
   const resetAt = (skill) => profile.summary.resets?.[skill] || '';
   const mastered = (skill) => profile.summary.mastered?.includes(skill)
@@ -805,6 +923,7 @@ function goToSection(sectionId, { review = false } = {}) {
     onExit: route,
     clock,
     review,
+    getNextStep,
     openFull: () => goToSection(sectionId, { review: false }),
   });
 }
@@ -859,7 +978,10 @@ try {
     setStudent(profile.id);
     loadDiagnostic();
     route();
-    upload().then(() => (outbox().length ? null : refreshFromServerQuietly()));
+    const owner = profile;
+    upload().then(() => {
+      if (profile === owner && !outbox().length) return refreshFromServerQuietly();
+    });
   }
 } catch (e) {
   crashed(e);
@@ -895,8 +1017,11 @@ function startFresh() {
 
 // On load: pick up anything the teacher changed, without moving the student off their screen.
 async function refreshFromServerQuietly() {
+  const owner = profile;
+  const summary = owner.summary;
   const res = await api.student('login', profile.code);
-  if (res.error === 'unknown-code') return showLogin('Your code has changed. Ask your teacher for your new one. Your work is still saved on this device.');
+  if (owner !== profile || owner.summary !== summary) return;
+  if (res.error === 'unknown-code') return signOut('Your code has changed. Ask your teacher for your new one.');
   if (!res.summary) return;
   const changed = JSON.stringify(res.summary) !== JSON.stringify(profile.summary) || res.student.nickname !== profile.nickname;
   profile.summary = res.summary;

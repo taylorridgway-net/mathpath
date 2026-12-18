@@ -210,10 +210,10 @@ let sortBy = 'name';
 const TABS = [
   ['overview', 'Class overview'],
   ['groups', 'Teach together'],
-  ['units', 'Units'],
   ['participation', 'Participation'],
-  ['results', 'Results'],
+  ['results', 'Growth'],
   ['paper', 'Paper tests'],
+  ['units', 'Units'],
   ['lessons', 'Lessons'],
   ['roster', 'Roster'],
 ];
@@ -233,6 +233,7 @@ function frame(title, { tabs = true } = {}) {
   select.value = classFilter;
   select.addEventListener('change', () => {
     classFilter = select.value;
+    studentSearch = '';
     render();
   });
   picker.append(select);
@@ -241,13 +242,29 @@ function frame(title, { tabs = true } = {}) {
   if (tabs) {
     const nav = h('nav', 't-tabs');
     nav.setAttribute('aria-label', 'Dashboard sections');
+    const tools = h('select', 't-select t-tools');
+    tools.setAttribute('aria-label', 'Planning and class management');
+    tools.append(new Option('Class tools', ''));
+    tools.options[0].disabled = true;
+    const mobile = h('select', 't-select t-mobile-nav');
+    mobile.setAttribute('aria-label', 'Dashboard section');
     for (const [id, label] of TABS) {
+      mobile.append(new Option(label, id));
+      if (['units', 'lessons', 'roster'].includes(id)) {
+        tools.append(new Option(label, id));
+        continue;
+      }
       const b = btn(`t-tab${tab === id ? ' is-on' : ''}`, label, () => {
         tab = id;
         render();
       });
       if (tab === id) b.setAttribute('aria-current', 'page');
       nav.append(b);
+    }
+    for (const menu of [tools, mobile]) {
+      menu.value = [...menu.options].some((option) => option.value === tab) ? tab : '';
+      menu.addEventListener('change', () => { tab = menu.value; render(); });
+      nav.append(menu);
     }
     screen.append(nav);
   }
@@ -371,22 +388,205 @@ const shortName = (id) => ({
 
 // ---------- Class overview ----------
 
+// Follow only gaps the diagnostic identified. Each student can contribute once per
+// skill. Keep paper evidence separate from provisional mastery, as in Results.
+function gapInsights(group, individual = false) {
+  const panel = h('section', 't-insights');
+  const bySkill = [];
+  const totals = { verified: 0, platform: 0, open: 0, held: 0 };
+  for (const skill of ALL_SKILLS) {
+    const open = [];
+    for (const s of group) {
+      if (s.result?.skills?.[skill] !== 'gap') continue;
+      const status = s.status.skills[skill];
+      if (status === 'verified') totals.verified++;
+      else if (status === 'platform' || status === 'slipping') totals.platform++;
+      else if (status === 'not-taught') totals.held++;
+      else {
+        totals.open++;
+        open.push(s);
+      }
+    }
+    if (open.length) bySkill.push({ skill, open });
+  }
+  bySkill.sort((a, b) => b.open.length - a.open.length);
+  const needs = h('div', 't-card t-needs');
+  needs.append(h('h2', 't-h2', individual ? 'Skills to work on' : 'Where to focus'));
+  if (bySkill.length) {
+    needs.append(h('p', 't-hint', individual
+      ? 'Open a skill to see which steps still need work.'
+      : 'Students with an open diagnostic gap. Choose a skill to see who needs help.'));
+    const more = h('details', 't-more-needs');
+    more.append(h('summary', '', `More skills (${bySkill.length - 3})`));
+    bySkill.forEach(({ skill, open }, index) => {
+      const row = h('details', 't-gap');
+      const summary = h('summary');
+      const track = h('span', 't-gap-track');
+      const fill = h('span');
+      fill.style.width = `${100 * open.length / group.length}%`;
+      track.append(fill);
+      summary.append(h('strong', '', shortName(skill)));
+      if (individual) summary.append(pill(open[0].status.skills[skill] === 'working' ? 'In progress' : 'Gap', 'warn'));
+      else summary.append(track, h('span', 't-gap-count', String(open.length)));
+      row.append(summary);
+      // Build rosters only when requested, even in the all-periods view.
+      row.addEventListener('toggle', () => {
+        if (!row.open || row.childElementCount > 1) return;
+        const body = h('div', 't-gap-body');
+        const steps = graph.subskillsOf(skill).map((id) => ({
+          id, students: open.filter((s) => ['gap', 'working'].includes(s.status.subskills[id])),
+        })).filter((step) => step.students.length).sort((a, b) => b.students.length - a.students.length);
+        if (!steps.length) body.append(h('p', 't-hint', 'Check the whole skill. No specific step is flagged.'));
+        for (const step of steps) {
+          if (individual) body.append(h('div', '', graph.get(step.id).name));
+          else {
+            const detail = h('details');
+            detail.append(h('summary', '', `${graph.get(step.id).name} · ${step.students.length}`),
+              chips(step.students.map((s) => s.code)));
+            body.append(detail);
+          }
+        }
+        if (!individual) body.append(h('strong', '', 'All students with this gap'), chips(open.map((s) => s.code)));
+        row.append(body);
+      });
+      (index < 3 ? needs : more).append(row);
+    });
+    if (bySkill.length > 3) needs.append(more);
+  } else {
+    needs.append(h('p', 'empty', group.some((s) => s.status.diagnosed)
+      ? 'No open gaps in the skills taught so far.'
+      : 'Complete a diagnostic to see which skills need attention.'));
+  }
+  if (!individual) needs.append(btn('t-insight-link', 'See teaching groups and common mistakes →', () => { tab = 'groups'; render(); }));
+
+  const growth = h('div', 't-card t-growth');
+  growth.append(h('h2', 't-h2', 'Growth from diagnostic gaps'));
+  const mastered = totals.verified + totals.platform;
+  const total = mastered + totals.open + totals.held;
+  if (total) {
+    growth.append(h('p', 't-hint', `${mastered} of ${total} diagnostic gaps reached mastery.`));
+    const plot = h('div', 't-growth-plot');
+    const ring = h('div', 't-mastery-ring');
+    ring.style.setProperty('--verified-end', `${100 * totals.verified / total}%`);
+    ring.style.setProperty('--mastered-end', `${100 * mastered / total}%`);
+    ring.style.setProperty('--open-end', `${100 * (mastered + totals.open) / total}%`);
+    ring.append(h('strong', '', `${Math.round(100 * mastered / total)}%`));
+    const legend = h('div', 't-growth-key');
+    for (const [id, label] of [['verified', 'Verified on paper'], ['platform', 'App mastery only'], ['open', 'Open gaps'], ['held', 'Not taught yet']]) {
+      if (id === 'held' && !totals.held) continue;
+      const line = h('div', 't-growth-line');
+      line.append(h('span', 't-dot t-dot-' + id), h('span', '', label), h('strong', '', String(totals[id])));
+      legend.append(line);
+    }
+    plot.append(ring, legend);
+    growth.append(plot);
+  } else {
+    growth.append(h('p', 'empty', 'No diagnostic gaps recorded yet.'));
+  }
+  if (!individual) growth.append(btn('t-insight-link', 'Explore growth and retention →', () => { tab = 'results'; render(); }));
+  panel.append(needs, growth);
+  return panel;
+}
+
+
+let overviewMode = 'students';
+let studentSearch = '';
+
 function overview() {
   const screen = frame('Class overview');
+  screen.classList.add('t-overview');
   const list_ = shown();
-  const toVerify = list_.filter((s) => ALL_SKILLS.some((k) => s.status.skills[k] === 'platform')).length;
-
-  // Quick numbers a teacher acts on.
-  const stats = h('div', 't-stats');
-  stats.append(
-    stat(String(list_.length), 'students'),
-    stat(String(toVerify), 'have platform mastery to verify on paper', toVerify ? () => { tab = 'paper'; render(); } : null),
-    stat(String(list_.filter((s) => s.part.inactive).length), 'not active in the last 7 days'),
-  );
+  screen.append(gapInsights(list_));
+  const checks = list_.filter((s) => s.status.openChecks.length);
+  const inactive = list_.filter((s) => s.part.inactive);
+  const ready = new Set(waitingForPaper().flatMap(([, entries]) => entries.map(({ student }) => student.code)));
+  const stats = h('div', 't-stats t-followups');
+  const filters = [
+    ['students', 'All students', list_, 'See each student’s next step'],
+    ['checks', 'Teacher checks', checks, checks.length ? 'Check these skills together' : 'No foundation checks pending'],
+    ['inactive', 'No activity in 7 days', inactive, 'Follow up with these students'],
+  ];
+  for (const [id, label, group, description] of filters) {
+    const button = stat(group.length, label, () => {
+      overviewMode = id;
+      studentSearch = '';
+      renderInPlace();
+    });
+    button.setAttribute('aria-pressed', String(overviewMode === id));
+    button.append(h('span', 't-hint', description));
+    stats.append(button);
+  }
+  const paperButton = stat(ready.size, 'Ready for paper tests', () => { tab = 'paper'; render(); });
+  paperButton.append(h('span', 't-hint', 'Open paper tests →'));
+  stats.append(paperButton);
   screen.append(stats);
-  const memory = memoryOverview(list_);
-  if (memory) screen.append(memory);
 
+  const views = h('div', 't-views');
+  for (const [id, label] of [['students', 'Student list'], ['heat', 'Skill table'], ['bars', 'Class charts']]) {
+    const active = id === 'students' ? filters.some(([key]) => key === overviewMode) : id === overviewMode;
+    const button = btn('t-tab', label, () => { overviewMode = id; renderInPlace(); });
+    button.setAttribute('aria-pressed', String(active));
+    views.append(button);
+  }
+  screen.append(views);
+  if (overviewMode === 'heat') screen.append(skillTable(list_));
+  else if (overviewMode === 'bars') screen.append(classCharts(list_));
+  else {
+    const [, title, group] = filters.find(([id]) => id === overviewMode);
+    screen.append(studentList(title, group, ready));
+  }
+  const memory = memoryOverview(list_);
+  if (memory) {
+    const panel = h('details', 't-retention');
+    panel.append(h('summary', '', 'Memory checks · ' + memory.querySelectorAll('.t-queue-row').length + ' skills to revisit'), memory);
+    screen.append(panel);
+  }
+  swap(app, screen);
+}
+
+function studentList(title, group, ready) {
+  const card = h('div', 't-card t-directory');
+  const controls = h('div', 't-controls');
+  const search = h('input', 't-select');
+  search.type = 'search';
+  search.placeholder = 'Find by name or code';
+  search.setAttribute('aria-label', search.placeholder);
+  search.value = studentSearch;
+  controls.append(h('h2', 't-h2', title), search);
+  const rows = h('div', 't-directory-rows');
+  const studentsByName = [...group].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  function update() {
+    rows.replaceChildren();
+    const query = studentSearch.trim().toLowerCase();
+    for (const s of studentsByName) {
+      if (!`${s.name} ${s.shownCode}`.toLowerCase().includes(query)) continue;
+      const row = btn('t-person', '', () => showStudent(s.code));
+      const who = h('span', 't-person-name');
+      who.append(h('strong', '', s.name), h('span', 't-hint', data.classes.find((c) => c.id === s.classId)?.name));
+      const { openChecks, path, diagnosed } = s.status;
+      const next = path.find((item) => item.kind === 'section' && !item.waiting && item.progress !== 'done'
+        && !s.status.platformAt[item.lesson]);
+      const work = h('span', 't-work');
+      if (openChecks.length) work.append(h('strong', '', 'Check together · ' + openChecks.map(shortName).join(', ')));
+      if (next) work.append(h('span', '', `Next · ${next.lessonTitle} — ${next.title}`));
+      else if (!diagnosed) work.append(h('span', '', 'Start the diagnostic'));
+      else if (!openChecks.length) work.append(h('span', '', s.status.waiting ? 'Waiting for teacher' : 'Lesson path complete'));
+      if (ready.has(s.code)) work.append(h('span', 't-ready', 'Ready for a paper test'));
+      const masteryCount = Object.values(s.status.skills).filter((status) => status === 'verified').length;
+      who.append(h('span', 't-hint', `${masteryCount} verified on paper`));
+      const last = s.part.lastActive ? 'Last active ' + day(s.part.lastActive) : 'No activity yet';
+      row.append(who, work, h('span', 't-hint', last), h('span', 't-open', 'View →'));
+      rows.append(row);
+    }
+    if (!rows.childElementCount) rows.append(h('p', 't-empty', query ? 'No matches. Try another name or code.' : 'No students in this group.'));
+  }
+  search.addEventListener('input', () => { studentSearch = search.value; update(); });
+  update();
+  card.append(controls, rows);
+  return card;
+}
+
+function classCharts(list_) {
   // Per-skill bars.
   const bars = h('div', 't-bars');
   bars.append(h('h2', 't-h2', 'Skills across the class'));
@@ -434,27 +634,33 @@ function overview() {
   }
   }
   if (untested.length) bars.append(h('p', 't-hint', `Nobody here has been checked on these yet: ${untested.join(', ')}.`));
-  screen.append(bars);
+  return bars;
+}
 
-  // Heatmap.
+function skillTable(list_) {
   const heat = h('div', 't-heat-wrap');
   const controls = h('div', 't-controls');
   controls.append(h('h2', 't-h2', 'Every student'));
   const sort = h('select', 't-select');
   for (const [v, l] of [['name', 'Sort: name'], ['help', 'Sort: needs most help'], ['active', 'Sort: least active']]) sort.append(new Option(l, v));
+  sort.setAttribute('aria-label', 'Sort students');
   sort.value = sortBy;
   sort.addEventListener('change', () => { sortBy = sort.value; renderInPlace(); });
   controls.append(sort);
   // Which area's skills the table shows.
-  const areaPick = h('div', 't-controls t-area-pick');
-  areaPick.setAttribute('role', 'group');
+  const areaPick = h('select', 't-select');
   areaPick.setAttribute('aria-label', 'Area');
   for (const area of [...AREAS, { id: 'all', name: 'All areas' }]) {
-    const b = btn(`t-tab${heatArea === area.id ? ' is-on' : ''}`, area.name, () => { heatArea = area.id; expandedSkill = null; renderInPlace(); });
-    b.setAttribute('aria-pressed', String(heatArea === area.id));
-    areaPick.append(b);
+    areaPick.append(new Option(area.name, area.id));
   }
-  heat.append(controls, areaPick, legend());
+  areaPick.value = heatArea;
+  areaPick.addEventListener('change', () => {
+    heatArea = areaPick.value;
+    expandedSkill = null;
+    renderInPlace();
+  });
+  controls.append(areaPick);
+  heat.append(controls, legend());
   heat.append(h('p', 't-hint', expandedSkill
     ? `Showing the parts of “${shortName(expandedSkill)}”. Click its heading again to close.`
     : 'Click a skill’s heading to see its parts. Click a student for their profile.'));
@@ -514,8 +720,7 @@ function overview() {
   table.append(thead, tbody);
   scroller.append(table);
   heat.append(scroller);
-  screen.append(heat);
-  swap(app, screen);
+  return heat;
 }
 
 // Memory checks: which mastered skills slipped (refresher on the student's path),
@@ -789,13 +994,38 @@ function sendBackButton(s, skillId, then) {
   return b;
 }
 
-// ---------- Participation ----------
+// The latest valid milestone for each student and skill. A paper verification
+// replaces the app milestone here, so a skill never takes up two rows.
+function recentMastery(group) {
+  const milestones = [];
+  for (const s of group) {
+    for (const [id, status] of Object.entries(s.status.skills)) {
+      const verified = status === 'verified';
+      if (!verified && status !== 'platform' && status !== 'slipping') continue;
+      const at = verified ? s.status.verification[id]?.at : s.status.platformAt[id];
+      if (at) milestones.push({ s, id, at, verified, status });
+    }
+  }
+  milestones.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const card = h('div', 't-card');
+  card.append(h('h2', 't-h2', 'Latest mastery milestones'));
+  if (!milestones.length) card.append(h('p', 'empty', 'No skills mastered yet.'));
+  for (const { s, id, at, verified, status } of milestones.slice(0, 5)) {
+    const row = h('div', 't-milestone');
+    row.append(h('span', 't-hint', day(at)), btn('t-link', s.name, () => showStudent(s.code)),
+      h('span', '', shortName(id)), pill(verified ? 'Verified on paper' : 'App mastery', verified ? 'good' : 'info'));
+    if (s.result?.skills?.[id] === 'gap') row.append(h('span', 't-hint', 'Started as a gap'));
+    if (status === 'slipping') row.append(pill('Refresher due', 'warn'));
+    card.append(row);
+  }
+  return card;
+}
 
 // Results: is MathPath working? (engine/teacher/results.js). Usage stays on the Participation tab.
 function resultsTab() {
-  const screen = frame('Results');
-  screen.append(h('p', 'lede', 'Is MathPath working for these students? Worked out from their records; most useful after a few weeks. Effort and usage are on the Participation tab.'));
-  const r = classResults(shown(), { lessons });
+  const screen = frame('Growth and retention');
+  const group = shown();
+  const r = classResults(group, { lessons });
   const pct = (n, of) => (of ? `${Math.round((100 * n) / of)}%` : '—');
   const stats = h('div', 't-stats');
   stats.append(
@@ -803,7 +1033,7 @@ function resultsTab() {
     stat(pct(r.paper.confirmed, r.paper.tests), `of paper tests after platform mastery said verified (${r.paper.confirmed} of ${r.paper.tests})`),
     stat(pct(r.memory.held, r.memory.taken), `of memory checks held up (${r.memory.held} of ${r.memory.taken}); ${r.memory.slipping} slipping now, ${r.memory.kept} kept`),
   );
-  screen.append(stats);
+  screen.append(stats, recentMastery(group));
 
   const checks = h('div', 't-card');
   checks.append(h('h2', 't-h2', 'How accurate is it?'));
@@ -1413,7 +1643,7 @@ function showStudent(code) {
     h('h1', 'title t-title', s.name),
     h('p', 't-card-sub', `${cls.name} · code ${s.shownCode}${s.nickname ? ` · nickname “${s.nickname}”` : ''}`),
   );
-  screen.append(head);
+  screen.append(head, gapInsights([s], true));
 
   const grid = h('div', 't-two');
   const left = h('div', 't-col');
@@ -1421,7 +1651,12 @@ function showStudent(code) {
 
   // Mastery: platform and verified side by side, never merged.
   const mastery = h('div', 't-card');
-  mastery.append(h('h2', 't-h2', 'Mastery'));
+  mastery.append(h('h2', 't-h2', 'Mastery history'));
+  const showAll = h('input');
+  showAll.type = 'checkbox';
+  const toggle = h('label', 't-check');
+  toggle.append(showAll, 'Show all skills');
+  mastery.append(toggle);
   const mt = h('table', 't-table t-mini');
   const mh = h('tr');
   for (const t of ['Skill', 'Platform (provisional)', 'Verified on paper', 'Memory checks', '']) mh.append(h('th', '', t));
@@ -1430,6 +1665,7 @@ function showStudent(code) {
     const tr = h('tr');
     const v = s.status.verification[lesson.skill];
     const p = s.status.platformAt[lesson.skill];
+    if (!p && !v && !s.status.resetAt[lesson.skill]) tr.className = 't-no-history';
     tr.append(
       h('td', '', shortName(lesson.skill)),
       h('td', '', p ? `Yes, ${day(p)}` : '—'),
@@ -1442,13 +1678,24 @@ function showStudent(code) {
     tr.append(action);
     mt.append(tr);
   }
-  mastery.append(mt);
+  const scroll = h('div', 't-scroll');
+  scroll.append(mt);
+  const empty = h('p', 't-hint', 'No mastery or paper test records yet.');
+  const hasHistory = mt.querySelector('tr:not(:first-child):not(.t-no-history)');
+  function updateMastery() {
+    mt.classList.toggle('t-recorded-only', !showAll.checked);
+    scroll.hidden = !showAll.checked && !hasHistory;
+    empty.hidden = !scroll.hidden;
+  }
+  showAll.addEventListener('change', updateMastery);
+  updateMastery();
+  mastery.append(scroll, empty);
   left.append(mastery);
 
   // Path.
   const pathCard = h('div', 't-card');
   pathCard.append(h('h2', 't-h2', 'Path'));
-  if (!s.status.path.length) pathCard.append(h('p', 'empty', s.diagnosed ? 'Nothing on their path right now.' : 'Hasn’t taken the diagnostic yet.'));
+  if (!s.status.path.length) pathCard.append(h('p', 'empty', s.status.diagnosed ? 'Nothing on their path right now.' : 'Hasn’t taken the diagnostic yet.'));
   const ol = h('ol', 't-path');
   for (const item of s.status.path) {
     const li = h('li', 't-path-item');

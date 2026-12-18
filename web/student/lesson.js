@@ -61,7 +61,11 @@ const PHASE_NAMES = {
 // the check; a miss ends it, and openFull() starts the full section.
 // tryOut: the teacher trying a lesson from the dashboard. Same screens, problems and
 // feedback; nothing is saved, and each try gets new problems.
-export function openSection({ app, lesson, sectionId, rules, curriculumVersion, studentId, nextAttempt, onFinished, onExit, review = false, openFull, tryOut = false, backLabel = 'Your path', clock = () => new Date().toISOString() }) {
+export function openSection({
+  app, lesson, sectionId, rules, curriculumVersion, studentId, nextAttempt,
+  onFinished, onExit, getNextStep, review = false, openFull, tryOut = false,
+  backLabel = 'Your path', clock = () => new Date().toISOString(),
+}) {
   // "practice:<skill>" is practice for a check: the skill's whole problems, like the paper test.
   // "memory:<skill>" is a memory check: a few whole problems on a skill mastered a while ago,
   // one try each, no hints (curriculum/mastery.json "retention").
@@ -584,6 +588,7 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
     }
 
     const screen = frame('Done');
+    screen.classList.add('lesson-result');
     // Right on the first try, with answers simplified on the retry counted apart (firstTryCounts).
     const { firstTry, simplified } = firstTryCounts(result.problems);
     const tally = firstTryText(result.problems, { of: result.problemCount });
@@ -607,8 +612,8 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
       screen.append(h('p', 'eyebrow', `Refresher: ${lesson.title}`), h('h1', 'title', 'It’s back'));
       screen.append(h('p', 'lede', 'You can do the whole thing again. There will be another memory check in a couple of weeks.'));
     } else if (result.provisionalMastery) {
-      screen.append(h('p', 'eyebrow', sec.title), h('h1', 'title', 'You showed you can do the whole thing'));
-      screen.append(h('p', 'lede', 'This counts as platform mastery for now. Your teacher will check it with a short problem set on paper.'));
+      screen.append(h('p', 'eyebrow', lesson.title), h('h1', 'title', 'Ready for your paper check'));
+      screen.append(h('p', 'lede', 'You mastered this skill in MathPath. Ask your teacher for a short paper check to verify it.'));
     } else if (result.passed && run.review) {
       screen.append(h('p', 'eyebrow', `Quick review: ${sec.title}`), h('h1', 'title', 'You’ve got this one'));
       screen.append(h('p', 'lede', `${checkText()}. No need for the full section.`));
@@ -616,15 +621,32 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
       screen.append(h('p', 'eyebrow', `Quick review: ${sec.title}`), h('h1', 'title', 'Let’s go through this one properly'));
       screen.append(h('p', 'lede', 'That one tripped you up, so the full section is next: a short explanation, an example, and practice with help.'));
     } else if (result.passed) {
-      screen.append(h('p', 'eyebrow', sec.title), h('h1', 'title', 'Section done'));
-      screen.append(h('p', 'lede', `${checkText()}. This step is ready to use in whole problems.`));
+      screen.append(h('p', 'eyebrow', lesson.title), h('h1', 'title', sec.title));
+      screen.append(h('p', 'lede', `Step complete! You got ${checkText()}.`));
     } else {
       screen.append(h('p', 'eyebrow', sec.title), h('h1', 'title', 'Let’s stop here for now'));
       screen.append(h('p', 'lede', 'That was a lot of problems. Your teacher will see which ones were tricky. You can come back to this section later.'));
     }
     if (!practicing) screen.append(h('p', 'fine', `${result.problemCount} problems · ${firstTryText(result.problems)}`));
     const actions = h('div', 'actions');
-    if (memory) {
+    // The finished section is already on this device. Continue without
+    // waiting for Sheets, even when a class finishes at the same time.
+    const next = !practicing && !tryOut && result.passed
+      ? getNextStep?.() : null;
+    if (next) {
+      const card = h('div', 'lesson-next');
+      const heading = next.warmupComplete ? 'Warm-up complete' : 'Recommended next';
+      card.append(h('h2', 'block-title', heading));
+      if (next.warmupComplete) card.append(h('p', 'lede', 'You can stop here or keep going.'));
+      card.append(h('strong', '', next.title));
+      const primary = 'button button-primary';
+      const back = btn(next.warmupComplete ? primary : 'button', 'Back to my path', onExit);
+      const go = btn(next.warmupComplete ? 'button' : primary, next.warmupComplete ? 'Keep going' : 'Next step', next.start);
+      if (next.warmupComplete) actions.append(back, go);
+      else actions.append(go, back);
+      card.append(actions);
+      screen.append(card);
+    } else if (memory) {
       actions.append(btn('button button-primary', `Back to ${backLabel.toLowerCase()}`, onExit));
     } else if (practicing) {
       actions.append(btn('button button-primary', 'Practice again', openFull), btn('button', `Back to ${backLabel.toLowerCase()}`, onExit));
@@ -633,7 +655,7 @@ export function openSection({ app, lesson, sectionId, rules, curriculumVersion, 
     } else {
       actions.append(btn('button button-primary', `Back to ${backLabel.toLowerCase()}`, onExit));
     }
-    screen.append(actions);
+    if (!next) screen.append(actions);
     swap(app, screen);
   }
 }

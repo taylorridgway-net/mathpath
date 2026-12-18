@@ -6,12 +6,13 @@
 // entry points are re-declared as plain functions.
 
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
 export const ENTRY_POINTS = ['setup', 'speedCheck', 'doGet', 'apiStudent', 'apiTeacher'];
 
 export async function bundleServer() {
   const result = await build({
-    entryPoints: [new URL('../server/apps-script/main.js', import.meta.url).pathname],
+    entryPoints: [fileURLToPath(new URL('../server/apps-script/main.js', import.meta.url))],
     bundle: true,
     format: 'iife',
     globalName: 'MathPath',

@@ -10,7 +10,7 @@
 //                kept until the server says it has them, and retried on the next
 //                load after a dropped connection or a sleeping Chromebook.
 
-import { loadLocal, saveLocal } from './local.js';
+import { isTemporary, loadLocal, saveLocal } from './local.js';
 
 let prefix = 'mathpath.anon.';
 const key = (name) => `${prefix}${name}.v1`;
@@ -23,8 +23,28 @@ export function setStudent(studentId) {
 export const loadMine = (name) => loadLocal(key(name));
 export const saveMine = (name, value) => saveLocal(key(name), value);
 
+// The path asks for the same history hundreds of times. Read it once per
+// synchronous render, then release it so the next render sees new saves.
+let snapshot;
+export function withSectionSnapshot(render) {
+  const previous = snapshot;
+  const records = finishedRecords();
+  const bySection = new Map();
+  for (const record of records) {
+    if (!bySection.has(record.section)) bySection.set(record.section, []);
+    bySection.get(record.section).push(record);
+  }
+  snapshot = { records, bySection, progress: loadLocal(key('section-progress')) || {} };
+  try {
+    return render();
+  } finally {
+    snapshot = previous;
+  }
+}
+
 export function loadProgress(sectionId) {
-  return (loadLocal(key('section-progress')) || {})[sectionId] || null;
+  const progress = snapshot?.progress ?? loadLocal(key('section-progress'));
+  return progress?.[sectionId] || null;
 }
 
 export function saveProgress(sectionId, run) {
@@ -40,6 +60,7 @@ export function clearProgress(sectionId) {
 }
 
 export function finishedRecords(sectionId) {
+  if (snapshot) return sectionId ? snapshot.bySection.get(sectionId) || [] : snapshot.records;
   const all = loadLocal(key('section-records')) || [];
   return sectionId ? all.filter((r) => r.section === sectionId) : all;
 }
@@ -54,6 +75,9 @@ export function outbox() {
   return loadLocal(key('outbox')) || [];
 }
 
+export const temporaryOutbox = () => isTemporary(key('outbox'));
+export const rejectedCount = () => loadLocal(key('rejected'))?.length || 0;
+
 export function removeFromOutbox(saveId) {
   saveLocal(key('outbox'), outbox().filter((r) => r.saveId !== saveId));
 }
@@ -62,6 +86,25 @@ export function removeFromOutbox(saveId) {
 export function setAside(record, reason) {
   saveLocal(key('rejected'), [...(loadLocal(key('rejected')) || []), { record, reason }]);
   removeFromOutbox(record.saveId);
+}
+
+// Re-read the head after each reply. Another section can finish during a save.
+// The active student's storage may also have changed while the request ran.
+export async function drainOutbox(send, isCurrent, onSaved) {
+  while (isCurrent()) {
+    const [record] = outbox();
+    if (!record) return;
+    const res = await send(record);
+    if (!isCurrent()) return;
+    if (res.ok) {
+      removeFromOutbox(record.saveId);
+      onSaved(res.summary);
+    } else if (['network', 'busy', 'server', 'unknown-code'].includes(res.error)) {
+      return res.error;
+    } else {
+      setAside(record, res.error);
+    }
+  }
 }
 
 export function clearAllSections() {

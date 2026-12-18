@@ -80,6 +80,17 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--mark); ou
 }
 .button-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
+.lesson-result { max-width: 40rem; margin-inline: auto; }
+.lesson-next {
+  display: grid;
+  gap: 8px;
+  padding: clamp(16px, 3vw, 24px);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+.lesson-next .block-title { color: var(--accent); margin: 0; }
+.lesson-next .actions > button { flex: 1 1 10rem; }
+
 /* ---------- question ---------- */
 .question-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 0.875rem; color: var(--muted); }
 .counter { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -159,12 +170,77 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--mark); ou
 .my-skill { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .my-skill:last-child { border-bottom: 0; }
 .my-skill-name { min-width: 0; }
-.done-list > summary, .practice-card > summary { cursor: pointer; }
+.path-panel > summary { cursor: pointer; margin: 0; color: var(--ink); }
+.path-panel > summary::marker { color: var(--accent); }
+.path-panel[open] > summary { margin-bottom: 16px; }
+.path-panel > summary:hover { color: var(--accent); }
+.path-hint { color: var(--muted); font-weight: 400; font-size: .875rem; margin-left: .75rem; }
+.path-panel .my-skills-tally { margin: 10px 0 0; }
+.path-panel .done-block { border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 16px 0 0; }
+.screen-done { width: 100%; margin: auto; gap: 18px; overflow-wrap: anywhere; }
+.path-header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; }
+.path-brand { color: var(--accent); font-size: 1.2rem; font-weight: 800; letter-spacing: -.035em; }
+.path-header .account { margin: 0; flex: 1 1 auto; }
+.path-header .save-status { flex-basis: auto; margin-inline-start: auto; }
+.path-focus, .path-options { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.path-options { align-items: start; }
+.path-stack { display: grid; gap: 10px; min-width: 0; }
+.path-heading { font-size: 1.125rem; margin: 4px 0 2px; letter-spacing: -.02em; }
+.screen-done .path-panel { padding: 14px 18px; }
+.screen-done .path-panel > summary { padding-block: 3px; }
+.screen-done .path-panel > summary::marker { font-size: .85rem; }
+.path-panel:has(.nickname), .path-panel:has(.teacher-summary) { background: transparent; border: none; }
+.screen-done .path-panel:has(.nickname), .screen-done .path-panel:has(.teacher-summary) { padding: 0; }
+.screen-done .path-panel:has(.nickname) > summary,
+.screen-done .path-panel:has(.teacher-summary) > summary { color: var(--muted); font-size: .875rem; }
+.path-meter { display: grid; gap: 8px; font-size: .875rem; padding-bottom: 6px; }
+.path-progress { width: 100%; height: .625rem; border: none; border-radius: 1rem; overflow: hidden; background: var(--line); accent-color: var(--accent); }
+.path-progress::-webkit-progress-bar { background: var(--line); }
+.path-progress::-webkit-progress-value { background: var(--accent); border-radius: 1rem; }
+.screen-done .start-here { padding: clamp(20px, 3vw, 32px); gap: 8px; }
+.screen-done [data-start-here] {
+  background: linear-gradient(115deg, #103e37, #196154);
+  color: #fff; border: 0; box-shadow: 0 6px 16px #103e3712;
+}
+.screen-done [data-start-here] .eyebrow { color: #ffe091; font-weight: 750; letter-spacing: .1em; }
+.screen-done [data-start-here] .block-title { font-size: clamp(1.55rem, 3vw, 2.125rem); line-height: 1.15; letter-spacing: -.025em; }
+.screen-done [data-start-here] .lede { color: #e3f1ed; }
+.path-topic { color: #b6ded1; font-size: .9375rem; }
+.screen-done [data-start-here] .actions { margin-top: auto; }
+.screen-done [data-start-here] .button-primary { background: #ffda80; color: #163a32; border: none; min-width: 12rem; }
+.screen-done [data-start-here] .button-primary:hover { background: #ffe7aa; }
+.screen-done [data-start-here] .button-primary:focus-visible { outline-color: white; outline-offset: 4px; }
+.warmup-card { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
+.warmup-row { display: flex; gap: 16px; align-items: center; }
+.warmup-card .block-title { margin: 0; font-size: 1.125rem; letter-spacing: -.02em; }
+.warmup-card .path-note { margin: 4px 0 0; font-size: .9rem; }
+.warmup-ring {
+  display: grid; place-items: center; flex: 0 0 4.5rem; height: 4.5rem; border-radius: 50%;
+  color: var(--accent); font-size: 1.25rem; font-weight: 750;
+  background: radial-gradient(closest-side, var(--surface) 80%, transparent 82%),
+    conic-gradient(var(--accent) calc(var(--completed) * 1turn), var(--accent-soft) 0);
+}
+.week-label { margin: 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: .8125rem; color: var(--muted); }
+.week-days { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(7, 1fr); }
+.week-days li { font-size: .75rem; color: var(--muted); display: grid; justify-items: center; gap: 6px; }
+.week-days strong { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--bg); font-size: .875rem; }
+.week-days .has-steps strong { background: var(--accent); color: var(--accent-ink); }
+.week-days [aria-current] { color: var(--ink); font-weight: 750; }
+.week-days [aria-current] strong { outline: 2px solid var(--mark); outline-offset: 2px; }
+@media (min-width: 900px) {
+  .path-focus, .path-options { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; }
+}
+@media (max-width: 560px) {
+  .path-header .save-status { flex-basis: 100%; }
+  .screen-done [data-start-here] .button-primary { width: 100%; }
+}
+.screen-done .path-item { flex-wrap: wrap; }
+.screen-done .path-text { flex: 1 1 12rem; }
 /* "Start here": the one next step, above everything else on the path page. */
 .start-here { border: 2px solid var(--accent); display: flex; flex-direction: column; gap: 6px; }
 .start-here .block-title { font-size: 1.375rem; margin: 0; }
 .start-here .lede { margin: 0; }
-.path-item.is-next { border-left: 4px solid var(--accent); padding-left: 10px; }
+
 .block-title { margin: 0 0 8px; font-size: 1rem; }
 .plain-list { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
 .empty { margin: 0; color: var(--muted); }
