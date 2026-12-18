@@ -26,7 +26,7 @@ const PAGES = [
     name: 'student',
     entry: 'web/student/main.js',
     css: ['web/student/style.css'],
-    title: 'MathPath Fractions',
+    title: 'MathPath Student',
     banner: 'Preview with practice questions. Nothing is sent anywhere; progress is saved only on this device.',
   },
   {
