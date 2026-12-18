@@ -14,6 +14,7 @@
 // Run with: npm run build
 
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 import { bundleServer, asciiJs } from './bundle-server.js';
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
 
@@ -67,7 +68,7 @@ const EARLY_ERRORS = `<script>
 </script>`;
 
 const bundleFor = async (entry, forGoogle) => (await build({
-  entryPoints: [new URL(entry, root).pathname],
+  entryPoints: [fileURLToPath(new URL(entry, root))],
   bundle: true,
   format: 'iife',
   target: 'es2020',

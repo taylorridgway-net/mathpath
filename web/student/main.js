@@ -365,13 +365,13 @@ function showDone() {
   screen.append(accountBar());
   screen.append(h('p', 'eyebrow', 'MathPath'), h('h1', 'title', profile.nickname ? `${profile.nickname}’s path` : 'Your path'));
 
-  // The page, top to bottom (owner, 2026-12-09):
-  //   1. Start here: the one recommendation (the page's only primary button)
-  //   2. Diagnostics: a quick check, then the next diagnostic, each labelled as a check
-  //   3. What to practice: only the steps still to do (done ones move to "Done")
-  //   4. Keep it fresh (memory checks), 5. My skills (overview), 6. Done (practise again)
   const step = nextStep(path, { progress: sectionProgress, graph });
+  const sections = path.filter((item) => item.kind === 'section');
+  const doneSteps = sections.filter((item) => sectionProgress(item.section) === 'done');
+  const foundations = path.filter((item) => item.kind !== 'section' && !item.cleared);
+  const checks = [];
   if (step) screen.append(startHereCard(step));
+  else if (foundations.length) screen.append(pathList(foundations));
 
   // A quick check on questions that were "can't check yet" (the student has since fixed
   // what they rested on): short, about what they just worked on. Either it or the next check can go first.
@@ -387,7 +387,7 @@ function showDone() {
     const actions = h('div', 'actions');
     actions.append(btn(step ? 'button' : 'button button-primary', 'Start the quick check', () => beginCatchUp(plan)));
     card.append(actions);
-    screen.append(card);
+    checks.push(card);
   }
   const newSkills = catchUpSkills();
   if (newSkills.length) {
@@ -404,28 +404,51 @@ function showDone() {
     const actions = h('div', 'actions');
     actions.append(btn(plan || step ? 'button' : 'button button-primary', named ? `Start the ${named.toLowerCase()}` : 'Start the catch-up check', () => beginCatchUp()));
     card.append(actions);
-    screen.append(card);
+    checks.push(card);
   }
 
-  // What's left to practice, in order. Finished steps move down to "Done".
-  const todo = h('div', 'done-block');
-  todo.dataset.todo = 'yes';
-  todo.append(h('h2', 'block-title', 'What to practice next, in order'));
-  todo.append(pathList(path, { primaryShown: Boolean(step), show: 'todo' }));
-  screen.append(todo);
+  const memory = memoryCard({ primary: !step && !checks.length });
+  if (memory) checks.push(memory);
+  if (!step && checks.length) {
+    const next = checks.shift();
+    next.classList.add('start-here');
+    screen.append(next);
+  } else if (!step && !foundations.length) {
+    const complete = h('div', 'done-block start-here');
+    complete.append(h('h2', 'block-title', 'You’re caught up!'),
+      h('p', 'lede', 'You can stop here or choose a skill for extra practice.'));
+    screen.append(complete);
+  }
 
-  const memory = memoryCard({ primary: !step && !plan && !newSkills.length });
-  if (memory) screen.append(memory);
+  if (sections.length) {
+    const progress = h('progress', 'path-progress');
+    progress.max = sections.length;
+    progress.value = doneSteps.length;
+    progress.setAttribute('aria-label', 'Steps completed on this path');
+    const meter = h('div', 'path-meter');
+    meter.append(h('strong', '', `${doneSteps.length} of ${sections.length} steps complete`), progress);
+    screen.append(meter);
+  }
+  if (step && foundations.length) screen.append(pathList(foundations));
+  const upcoming = sections.filter((item) => item !== step?.item && !doneSteps.includes(item));
+  if (upcoming.length) {
+    const todo = pathPanel(`Upcoming steps (${upcoming.length})`);
+    todo.dataset.todo = 'yes';
+    todo.append(pathList(upcoming));
+    screen.append(todo);
+  }
+  if (checks.length) {
+    const other = pathPanel('More checks', 'See what’s ready');
+    other.append(...checks);
+    screen.append(other);
+  }
   screen.append(mySkillsCard(result));
-
-  const doneSteps = path.filter((i) => i.kind === 'section' && sectionProgress(i.section) === 'done');
   if (doneSteps.length) {
-    const done = h('details', 'done-block done-list');
-    done.append(h('summary', 'block-title', `Done (${doneSteps.length}): practise again any time`));
-    done.append(pathList(path, { show: 'done' }));
+    const done = pathPanel(`Completed steps (${doneSteps.length})`, 'Practice again');
+    done.append(pathList(doneSteps));
     screen.append(done);
   }
-  const me = h('div', 'done-block');
+  const me = pathPanel('Nickname');
   me.append(nicknameForm());
   screen.append(practiceCard(), me);
 
@@ -488,17 +511,17 @@ function sectionState(sectionId) {
   return ['Not started', 'muted', 'Start'];
 }
 
-// primaryShown: the "Start here" card already has the page's primary button; the list then
-// marks that step instead of giving it a second primary button.
-// show: 'all', 'todo' (steps not done yet, and the teacher's foundations) or 'done'.
-function pathList(path, { primaryShown = false, show = 'all' } = {}) {
-  const keep = (item) => item.kind !== 'section' || show === 'all' || (show === 'done') === (sectionProgress(item.section) === 'done');
-  path = path.filter((item) => (show === 'done' ? item.kind === 'section' && keep(item) : keep(item)));
-  if (!path.length) {
-    return h('p', 'empty', show === 'todo' ? 'Nothing left to practice on your path. Nice work. Check “My skills” below, or take the next diagnostic.' : 'Nothing to work on here right now.');
-  }
+function pathPanel(title, hint = '') {
+  const panel = h('details', 'done-block path-panel');
+  const summary = h('summary', 'block-title', title);
+  if (hint) summary.append(h('span', 'path-hint', hint));
+  panel.append(summary);
+  return panel;
+}
+
+function pathList(path) {
   const ol = h('ol', 'path');
-  let nextMarked = false;
+
 
   // Foundations the teacher handles (no lesson yet, or can't be checked yet), as one item.
   const foundations = path.filter((item) => item.kind !== 'section');
@@ -507,10 +530,10 @@ function pathList(path, { primaryShown = false, show = 'all' } = {}) {
     const li = h('li', 'path-item');
     const text = h('div', 'path-text');
     text.append(
-      h('span', 'path-title', 'With your teacher first'),
+      h('span', 'path-title', 'Ask your teacher to check these skills'),
       h('span', 'path-note', allCleared
         ? 'Your teacher has checked these. You can go on.'
-        : 'One of these might be what makes the next steps hard. The app can’t teach or check them yet, so your teacher will check them with you. You can keep going in the meantime.'),
+        : 'Show this list to your teacher. You can work on any unlocked step while you wait.'),
     );
     const ul = h('ul', 'plain-list');
     for (const f of foundations) {
@@ -559,13 +582,7 @@ function pathList(path, { primaryShown = false, show = 'all' } = {}) {
       li.append(text, b);
     } else {
       text.append(pill(label, tone));
-      const first = !nextMarked && tone !== 'good';
-      if (first) nextMarked = true;
-      if (first && primaryShown) {
-        li.classList.add('is-next');
-        text.append(pill('Start here', 'info'));
-      }
-      li.append(text, btn(first && !primaryShown ? 'button button-primary' : 'button', action, () => goToSection(item.section, { review })));
+      li.append(text, btn('button', action, () => goToSection(item.section, { review })));
     }
     ol.append(li);
   });
@@ -590,12 +607,13 @@ function startHereCard(step) {
   const card = h('div', 'done-block start-here');
   card.dataset.startHere = item.section;
   card.append(
-    h('p', 'eyebrow', item.assigned ? `From your teacher: ${item.lessonTitle}` : item.lessonTitle),
+    h('p', 'eyebrow', 'Up next'),
+    h('strong', 'path-topic', item.assigned ? `From your teacher: ${item.lessonTitle}` : item.lessonTitle),
     h('h2', 'block-title', review ? `Quick review: ${item.title}` : item.title),
     h('p', 'lede', reason),
   );
   const actions = h('div', 'actions');
-  actions.append(btn('button button-primary', action, () => goToSection(item.section, { review })));
+  actions.append(btn('button button-primary', action === 'Continue' ? 'Continue lesson' : review ? 'Start review' : 'Start lesson', () => goToSection(item.section, { review })));
   card.append(actions);
   return card;
 }
@@ -668,15 +686,15 @@ function mySkillsCard(result) {
     slipping: memoryStates().filter((m) => m.status === 'slipping').map((m) => m.lesson.skill),
     started, hasLesson: (id) => lessons.some((l) => l.skill === id),
   });
-  const card = h('div', 'done-block my-skills');
-  card.append(h('h2', 'block-title', 'My skills'));
+  const card = pathPanel('My skills');
+  card.classList.add('my-skills');
   const c = overview.counts;
   const tally = h('div', 'my-skills-tally');
   for (const [n, st] of [[c.verified + c.mastered, 'mastered'], [c.working + c.gap + c.review + c.slipping, 'gap'], [c.showed, 'showed']]) {
     const label = { mastered: 'mastered', gap: 'to work on', showed: 'you showed' }[st];
     tally.append(pill(`${n} ${label}`, SKILL_LOOK[st][1]));
   }
-  card.append(tally);
+  card.querySelector('summary').append(tally);
   card.append(h('p', 'path-note', '“Mastered” counts once you pass “Putting it together”. Your teacher then checks it on paper: that makes it “Verified”.'));
   const unchecked = [];
   for (const area of overview.areas) {
@@ -715,6 +733,7 @@ function memoryCard({ primary = true } = {}) {
       li.append(text, btn(primary ? 'button button-primary' : 'button', loadProgress(m.whole) ? 'Continue' : 'Start', () => goToSection(m.whole, { review: true })));
     }
     ol.append(li);
+    primary = false;
   }
   card.append(ol);
   return card;
@@ -750,8 +769,7 @@ function goToMemoryCheck(skill) {
 // platform mastery (waiting for the paper check) come first.
 function practiceCard() {
   // Folded away (every skill is listed): open it to practise for the teacher's paper test.
-  const card = h('details', 'done-block practice-card');
-  card.append(h('summary', 'block-title', 'Practice for your teacher’s paper check (any skill)'));
+  const card = pathPanel('Paper test practice', 'Any skill');
   card.append(h('p', 'path-note', `${masteryRules.default.practice.difficulties.length} problems like your teacher’s paper test, with hints. Practice never changes your progress.`));
   const resetAt = (skill) => profile.summary.resets?.[skill] || '';
   const mastered = (skill) => profile.summary.mastered?.includes(skill)

@@ -233,6 +233,7 @@ function frame(title, { tabs = true } = {}) {
   select.value = classFilter;
   select.addEventListener('change', () => {
     classFilter = select.value;
+    studentSearch = '';
     render();
   });
   picker.append(select);
@@ -371,22 +372,99 @@ const shortName = (id) => ({
 
 // ---------- Class overview ----------
 
+let overviewMode = 'students';
+let studentSearch = '';
+
 function overview() {
   const screen = frame('Class overview');
   const list_ = shown();
-  const toVerify = list_.filter((s) => ALL_SKILLS.some((k) => s.status.skills[k] === 'platform')).length;
-
-  // Quick numbers a teacher acts on.
-  const stats = h('div', 't-stats');
-  stats.append(
-    stat(String(list_.length), 'students'),
-    stat(String(toVerify), 'have platform mastery to verify on paper', toVerify ? () => { tab = 'paper'; render(); } : null),
-    stat(String(list_.filter((s) => s.part.inactive).length), 'not active in the last 7 days'),
-  );
+  const checks = list_.filter((s) => s.status.openChecks.length);
+  const inactive = list_.filter((s) => s.part.inactive);
+  const ready = new Set(waitingForPaper().flatMap(([, entries]) => entries.map(({ student }) => student.code)));
+  const stats = h('div', 't-stats t-followups');
+  const filters = [
+    ['students', 'All students', list_, 'See each student’s next step'],
+    ['checks', 'Teacher checks', checks, 'Check these skills together'],
+    ['inactive', 'No activity in 7 days', inactive, 'Follow up with these students'],
+  ];
+  for (const [id, label, group, description] of filters) {
+    const button = stat(group.length, label, () => {
+      overviewMode = id;
+      studentSearch = '';
+      renderInPlace();
+    });
+    button.setAttribute('aria-pressed', String(overviewMode === id));
+    button.append(h('span', 't-hint', description));
+    stats.append(button);
+  }
+  const paperButton = stat(ready.size, 'Ready for paper tests', () => { tab = 'paper'; render(); });
+  paperButton.append(h('span', 't-hint', 'Open paper tests →'));
+  stats.append(paperButton);
   screen.append(stats);
-  const memory = memoryOverview(list_);
-  if (memory) screen.append(memory);
 
+  const views = h('div', 't-views');
+  for (const [id, label] of [['students', 'Student list'], ['heat', 'Skill table'], ['bars', 'Class charts']]) {
+    const active = id === 'students' ? filters.some(([key]) => key === overviewMode) : id === overviewMode;
+    const button = btn('t-tab', label, () => { overviewMode = id; renderInPlace(); });
+    button.setAttribute('aria-pressed', String(active));
+    views.append(button);
+  }
+  screen.append(views);
+  if (overviewMode === 'heat') screen.append(skillTable(list_));
+  else if (overviewMode === 'bars') screen.append(classCharts(list_));
+  else {
+    const [, title, group] = filters.find(([id]) => id === overviewMode);
+    screen.append(studentList(title, group, ready));
+  }
+  const memory = memoryOverview(list_);
+  if (memory) {
+    const panel = h('details', 't-retention');
+    panel.append(h('summary', '', 'Memory checks · ' + memory.querySelectorAll('.t-queue-row').length + ' skills to revisit'), memory);
+    screen.append(panel);
+  }
+  swap(app, screen);
+}
+
+function studentList(title, group, ready) {
+  const card = h('div', 't-card t-directory');
+  const controls = h('div', 't-controls');
+  const search = h('input', 't-select');
+  search.type = 'search';
+  search.placeholder = 'Find by name or code';
+  search.setAttribute('aria-label', search.placeholder);
+  search.value = studentSearch;
+  controls.append(h('h2', 't-h2', title), search);
+  const rows = h('div', 't-directory-rows');
+  const studentsByName = [...group].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  function update() {
+    rows.replaceChildren();
+    const query = studentSearch.trim().toLowerCase();
+    for (const s of studentsByName) {
+      if (!`${s.name} ${s.shownCode}`.toLowerCase().includes(query)) continue;
+      const row = btn('t-person', '', () => showStudent(s.code));
+      const who = h('span', 't-person-name');
+      who.append(h('strong', '', s.name), h('span', 't-hint', data.classes.find((c) => c.id === s.classId)?.name));
+      const { openChecks, path, diagnosed } = s.status;
+      const next = path.find((item) => item.kind === 'section' && !item.waiting && item.progress !== 'done');
+      const work = h('span', 't-work');
+      if (openChecks.length) work.append(h('strong', '', 'Check together · ' + openChecks.map(shortName).join(', ')));
+      if (next) work.append(h('span', '', `Next · ${next.lessonTitle} — ${next.title}`));
+      else if (!diagnosed) work.append(h('span', '', 'Start the diagnostic'));
+      else if (!openChecks.length) work.append(h('span', '', s.status.waiting ? 'Waiting for teacher' : 'Lesson path complete'));
+      if (ready.has(s.code)) work.append(h('span', 't-ready', 'Ready for a paper test'));
+      const last = s.part.lastActive ? 'Last active ' + day(s.part.lastActive) : 'No activity yet';
+      row.append(who, work, h('span', 't-hint', last), h('span', 't-open', 'View →'));
+      rows.append(row);
+    }
+    if (!rows.childElementCount) rows.append(h('p', 't-empty', query ? 'No matches. Try another name or code.' : 'No students in this group.'));
+  }
+  search.addEventListener('input', () => { studentSearch = search.value; update(); });
+  update();
+  card.append(controls, rows);
+  return card;
+}
+
+function classCharts(list_) {
   // Per-skill bars.
   const bars = h('div', 't-bars');
   bars.append(h('h2', 't-h2', 'Skills across the class'));
@@ -434,27 +512,33 @@ function overview() {
   }
   }
   if (untested.length) bars.append(h('p', 't-hint', `Nobody here has been checked on these yet: ${untested.join(', ')}.`));
-  screen.append(bars);
+  return bars;
+}
 
-  // Heatmap.
+function skillTable(list_) {
   const heat = h('div', 't-heat-wrap');
   const controls = h('div', 't-controls');
   controls.append(h('h2', 't-h2', 'Every student'));
   const sort = h('select', 't-select');
   for (const [v, l] of [['name', 'Sort: name'], ['help', 'Sort: needs most help'], ['active', 'Sort: least active']]) sort.append(new Option(l, v));
+  sort.setAttribute('aria-label', 'Sort students');
   sort.value = sortBy;
   sort.addEventListener('change', () => { sortBy = sort.value; renderInPlace(); });
   controls.append(sort);
   // Which area's skills the table shows.
-  const areaPick = h('div', 't-controls t-area-pick');
-  areaPick.setAttribute('role', 'group');
+  const areaPick = h('select', 't-select');
   areaPick.setAttribute('aria-label', 'Area');
   for (const area of [...AREAS, { id: 'all', name: 'All areas' }]) {
-    const b = btn(`t-tab${heatArea === area.id ? ' is-on' : ''}`, area.name, () => { heatArea = area.id; expandedSkill = null; renderInPlace(); });
-    b.setAttribute('aria-pressed', String(heatArea === area.id));
-    areaPick.append(b);
+    areaPick.append(new Option(area.name, area.id));
   }
-  heat.append(controls, areaPick, legend());
+  areaPick.value = heatArea;
+  areaPick.addEventListener('change', () => {
+    heatArea = areaPick.value;
+    expandedSkill = null;
+    renderInPlace();
+  });
+  controls.append(areaPick);
+  heat.append(controls, legend());
   heat.append(h('p', 't-hint', expandedSkill
     ? `Showing the parts of “${shortName(expandedSkill)}”. Click its heading again to close.`
     : 'Click a skill’s heading to see its parts. Click a student for their profile.'));
@@ -514,8 +598,7 @@ function overview() {
   table.append(thead, tbody);
   scroller.append(table);
   heat.append(scroller);
-  screen.append(heat);
-  swap(app, screen);
+  return heat;
 }
 
 // Memory checks: which mastered skills slipped (refresher on the student's path),

@@ -159,12 +159,26 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--mark); ou
 .my-skill { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .my-skill:last-child { border-bottom: 0; }
 .my-skill-name { min-width: 0; }
-.done-list > summary, .practice-card > summary { cursor: pointer; }
+.path-panel > summary { cursor: pointer; margin: 0; color: var(--ink); }
+.path-panel > summary::marker { color: var(--accent); }
+.path-panel[open] > summary { margin-bottom: 16px; }
+.path-panel > summary:hover { color: var(--accent); }
+.path-hint { color: var(--muted); font-weight: 400; font-size: .875rem; margin-left: .75rem; }
+.path-panel .my-skills-tally { margin: 10px 0 0; }
+.path-panel .done-block { border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 16px 0 0; }
+.path-meter { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: .875rem; }
+.path-progress { flex: 1 1 10rem; height: .65rem; accent-color: var(--accent); }
+.screen-done { max-width: 42rem; width: 100%; margin: auto; gap: 12px; }
+.screen-done .start-here { background: linear-gradient(120deg, var(--accent-soft), var(--surface)); padding: clamp(18px, 4vw, 30px); gap: 10px; }
+.start-here .actions .button { width: 100%; min-height: 50px; }
+.path-topic { color: var(--muted); font-size: .95rem; }
+.screen-done .path-item { flex-wrap: wrap; }
+.screen-done .path-text { flex: 1 1 12rem; }
 /* "Start here": the one next step, above everything else on the path page. */
 .start-here { border: 2px solid var(--accent); display: flex; flex-direction: column; gap: 6px; }
 .start-here .block-title { font-size: 1.375rem; margin: 0; }
 .start-here .lede { margin: 0; }
-.path-item.is-next { border-left: 4px solid var(--accent); padding-left: 10px; }
+
 .block-title { margin: 0 0 8px; font-size: 1rem; }
 .plain-list { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
 .empty { margin: 0; color: var(--muted); }
